@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.12.0">
+    <link rel="stylesheet" href="style.css?v=1.12.1">
 </head>
 <body>
     <!-- ========================================== -->
@@ -77,7 +77,7 @@
 
                     <!-- Logged In User Profile & Sync Indicator -->
                     <div id="userProfileBadge" class="user-profile-badge" style="display: none;">
-                        <div class="sync-status-pill" id="syncStatusIndicator" title="Trạng thái đồng bộ đám mây" onclick="forceManualCloudSync()">
+                        <div class="sync-status-pill" id="syncStatusIndicator" title="Trạng thái đồng bộ đám mây" onclick="handleSyncPillClick()">
                             <span class="sync-dot synced" id="syncStatusDot"></span>
                             <span class="sync-text" id="syncStatusText">Đã đồng bộ</span>
                         </div>
@@ -97,6 +97,10 @@
                                 <button class="dropdown-btn" onclick="forceManualCloudSync()">
                                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
                                     <span>Đồng bộ ngay lên Cloud</span>
+                                </button>
+                                <button class="dropdown-btn" id="dropdownCloudDiagBtn" onclick="openCloudDiagnosticModal()">
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                                    <span>Kiểm tra kết nối Cloud</span>
                                 </button>
                                 <button class="dropdown-btn text-danger" onclick="logoutFromGoogle()">
                                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
@@ -1257,11 +1261,36 @@
         </div>
     </div>
 
+    <!-- Modal Chẩn Đoán & Khắc Phục Lỗi Cloud Firestore -->
+    <div id="cloudDiagnosticModal" class="modal-overlay" style="display: none;" onclick="handleCloudModalBackdropClick(event)">
+        <div class="modal-card modal-lg">
+            <div class="modal-header">
+                <div>
+                    <h3 class="modal-title" id="cloudDiagTitle">☁️ Chẩn đoán đồng bộ Cloud Firestore</h3>
+                    <p class="modal-subtitle" id="cloudDiagSubtitle">Kiểm tra trạng thái kết nối và quyền đồng bộ dữ liệu</p>
+                </div>
+                <button class="modal-close-btn" onclick="closeCloudDiagnosticModal()">✕</button>
+            </div>
+            <div class="modal-body" id="cloudDiagBody"></div>
+            <div class="modal-footer ai-modal-footer">
+                <button type="button" class="btn btn-outline btn-sm" onclick="exportAllDataJson()" title="Tải file JSON dự phòng về máy ngay lập tức">
+                    💾 Tải bản sao lưu JSON
+                </button>
+                <div class="ai-footer-right">
+                    <button type="button" class="btn btn-ghost" onclick="closeCloudDiagnosticModal()">Đóng</button>
+                    <button type="button" class="btn btn-primary" id="btnReconnectCloud" onclick="reconnectCloudSync()">
+                        🔄 Thử kết nối lại Cloud
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Firebase App, Auth, Firestore SDKs (Compat v10.12.2) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.12.0"></script>
+    <script src="script.js?v=1.12.1"></script>
 </body>
 </html>

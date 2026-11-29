@@ -3036,8 +3036,14 @@ document.addEventListener('keydown', (e) => {
         }
     }
 
-    // 3. Escape closes AI settings modal or clears row selection
+    // 3. Escape closes open modals or clears row selection
     if (e.key === 'Escape') {
+        const cloudModal = document.getElementById('cloudDiagnosticModal');
+        if (cloudModal && cloudModal.style.display !== 'none' && typeof closeCloudDiagnosticModal === 'function') {
+            e.preventDefault();
+            closeCloudDiagnosticModal();
+            return;
+        }
         const aiModal = document.getElementById('aiSettingsModal');
         if (aiModal && aiModal.style.display !== 'none' && typeof closeAiSettingsModal === 'function') {
             e.preventDefault();
@@ -5175,6 +5181,69 @@ let currentUser = null;
 let isInitialCloudLoad = true;
 let cloudSyncTimeout = null;
 let cloudUnsubscribeListener = null;
+let lastCloudError = null;
+let isCloudListenerHealthy = false;
+
+const RECOMMENDED_FIRESTORE_RULES = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}`;
+
+function formatCloudErrorSummary(err) {
+    if (!err) return { code: 'unknown', title: 'Lỗi không xác định', hint: '' };
+    const code = err.code || (err.message && err.message.toLowerCase().includes('permission') ? 'permission-denied' : 'unknown');
+    if (code === 'permission-denied') {
+        return {
+            code: 'permission-denied',
+            title: 'Bị từ chối quyền truy cập Firestore (permission-denied)',
+            hint: 'Quy tắc bảo mật (Rules) chế độ Test Mode 30 ngày trên Firebase đã hết hạn hoặc không cho phép tài khoản này đọc/ghi.'
+        };
+    }
+    if (code === 'unavailable' || (err.message && err.message.toLowerCase().includes('offline'))) {
+        return {
+            code: 'unavailable',
+            title: 'Không kết nối được tới máy chủ Firebase (unavailable)',
+            hint: 'Vui lòng kiểm tra kết nối mạng, VPN hoặc thử tắt trình chặn quảng cáo / extension đang chặn firestore.googleapis.com.'
+        };
+    }
+    if (code === 'unauthenticated') {
+        return {
+            code: 'unauthenticated',
+            title: 'Phiên đăng nhập Google đã hết hạn (unauthenticated)',
+            hint: 'Vui lòng đăng xuất và đăng nhập lại bằng Google để làm mới phiên xác thực.'
+        };
+    }
+    if (code === 'resource-exhausted') {
+        return {
+            code: 'resource-exhausted',
+            title: 'Vượt quá giới hạn Firestore trong ngày (resource-exhausted)',
+            hint: 'Hạn mức Spark miễn phí tạm thời đạt ngưỡng. Dữ liệu vẫn được lưu an toàn trên máy và sẽ đồng bộ lại sau.'
+        };
+    }
+    return {
+        code: String(code),
+        title: `Lỗi đồng bộ Firebase (${code})`,
+        hint: err.message || 'Vui lòng kiểm tra Console (F12) hoặc bấm Thử kết nối lại.'
+    };
+}
+
+function recordCloudError(operation, error) {
+    const info = formatCloudErrorSummary(error);
+    lastCloudError = {
+        code: info.code,
+        title: info.title,
+        hint: info.hint,
+        rawMessage: error?.message || String(error || 'Unknown error'),
+        operation: operation || 'Đồng bộ Cloud',
+        timestamp: Date.now()
+    };
+    const pillLabel = operation && operation.includes('Ghi') ? 'Lỗi lưu Cloud' : 'Lỗi Cloud';
+    setSyncStatus('error', pillLabel);
+}
 
 function initFirebaseService() {
     if (typeof firebase === 'undefined') {
@@ -5312,8 +5381,10 @@ function updateAuthUI(user) {
         if (dropdownEmail) {
             dropdownEmail.textContent = user.email;
         }
-        setSyncStatus('synced', 'Đã đồng bộ');
+        setSyncStatus('syncing', 'Đang kết nối...');
     } else {
+        lastCloudError = null;
+        isCloudListenerHealthy = false;
         if (signInBtn) signInBtn.style.display = 'inline-flex';
         if (userBadge) userBadge.style.display = 'none';
     }
@@ -5328,9 +5399,25 @@ function toggleUserDropdown(event) {
 }
 
 function setSyncStatus(status, text) {
+    const pill = document.getElementById('syncStatusIndicator');
     const dot = document.getElementById('syncStatusDot');
     const textEl = document.getElementById('syncStatusText');
     const lastSyncEl = document.getElementById('dropdownLastSync');
+
+    if (status === 'synced') {
+        lastCloudError = null;
+    }
+
+    if (pill) {
+        pill.classList.toggle('error-pill', status === 'error');
+        if (status === 'error' && lastCloudError) {
+            pill.title = `${lastCloudError.title} — Bấm để xem chi tiết & cách khắc phục`;
+        } else if (status === 'synced') {
+            pill.title = 'Dữ liệu đã đồng bộ lên Cloud • Bấm để đồng bộ ngay';
+        } else {
+            pill.title = 'Trạng thái đồng bộ đám mây';
+        }
+    }
 
     if (dot) {
         dot.className = 'sync-dot ' + (status || 'synced');
@@ -5338,9 +5425,15 @@ function setSyncStatus(status, text) {
     if (textEl && text) {
         textEl.textContent = text;
     }
-    if (lastSyncEl && status === 'synced') {
-        const timeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-        lastSyncEl.textContent = `Đã đồng bộ lúc ${timeStr}`;
+    if (lastSyncEl) {
+        if (status === 'synced') {
+            const timeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+            lastSyncEl.textContent = `Đã đồng bộ lúc ${timeStr}`;
+            lastSyncEl.style.color = '';
+        } else if (status === 'error' && lastCloudError) {
+            lastSyncEl.textContent = `⚠️ ${lastCloudError.code}`;
+            lastSyncEl.style.color = 'var(--danger)';
+        }
     }
 }
 
@@ -5450,13 +5543,16 @@ function attachCloudRealtimeListener(user) {
 
     if (cloudUnsubscribeListener) {
         cloudUnsubscribeListener();
+        cloudUnsubscribeListener = null;
     }
 
+    isCloudListenerHealthy = false;
     setSyncStatus('syncing', 'Đang tải Cloud...');
 
     const userDocRef = firestoreDb.collection('users').doc(user.uid);
 
     cloudUnsubscribeListener = userDocRef.onSnapshot(async (docSnapshot) => {
+        isCloudListenerHealthy = true;
         if (!docSnapshot.exists) {
             // First time this user logs in: Push existing local data to cloud (excluding samples)
             console.log('[Firebase Cloud] Tài khoản mới, đang lưu dữ liệu hiện tại lên Cloud...');
@@ -5479,8 +5575,9 @@ function attachCloudRealtimeListener(user) {
         }
         isInitialCloudLoad = false;
     }, (error) => {
+        isCloudListenerHealthy = false;
         console.error('[Firebase Snapshot Error]', error);
-        setSyncStatus('error', 'Lỗi Cloud');
+        recordCloudError('Đọc & lắng nghe dữ liệu Cloud', error);
     });
 }
 
@@ -5531,7 +5628,7 @@ function syncFromCloudSourceOfTruth(cloudData) {
 }
 
 function triggerCloudSync(immediate = false) {
-    if (!currentUser || !firestoreDb) return;
+    if (!currentUser || !firestoreDb) return Promise.resolve({ ok: false, skipped: true });
 
     if (cloudSyncTimeout) {
         clearTimeout(cloudSyncTimeout);
@@ -5544,44 +5641,238 @@ function triggerCloudSync(immediate = false) {
             const userDocRef = firestoreDb.collection('users').doc(currentUser.uid);
             const studyProgressPayload = getStudyProgressCloudPayload();
 
-            await userDocRef.set({
-                appData: appData,
-                folderData: folderData,
-                studyProgress: studyProgressPayload,
+            // Strip any undefined fields so Firestore set() never throws invalid-argument
+            const safePayload = JSON.parse(JSON.stringify({
+                appData: appData || [],
+                folderData: folderData || [],
+                studyProgress: studyProgressPayload || {},
                 updatedAt: Date.now(),
-                userEmail: currentUser.email,
+                userEmail: currentUser.email || '',
                 lastSyncClientId: CLIENT_SESSION_ID,
-                lastSyncBy: navigator.userAgent
-            }, { merge: true });
+                lastSyncBy: navigator.userAgent || ''
+            }));
+
+            await userDocRef.set(safePayload, { merge: true });
             setSyncStatus('synced', 'Đã đồng bộ');
+            return { ok: true };
         } catch (error) {
             console.error('[Cloud Sync Error]', error);
-            setSyncStatus('error', 'Lỗi lưu Cloud');
+            recordCloudError('Ghi dữ liệu lên Cloud', error);
+            return { ok: false, error };
         }
     };
 
     if (immediate) {
-        doSync();
+        return doSync();
     } else {
         setSyncStatus('syncing', 'Chờ lưu...');
-        cloudSyncTimeout = setTimeout(doSync, 1200);
+        cloudSyncTimeout = setTimeout(() => {
+            doSync();
+        }, 1200);
+        return Promise.resolve({ ok: true, scheduled: true });
     }
 }
+
+window.handleSyncPillClick = function() {
+    if (lastCloudError) {
+        openCloudDiagnosticModal();
+    } else {
+        forceManualCloudSync();
+    }
+};
 
 async function forceManualCloudSync() {
     if (!currentUser) {
         alert("Vui lòng bấm 'Đăng nhập' bằng tài khoản Google để bật tính năng đồng bộ đám mây!");
-        return;
+        return { ok: false };
     }
-    await triggerCloudSync(true);
-    alert("✅ Toàn bộ học phần, thư mục và tiến độ bài làm của bạn đã được tải lên Cloud thành công!");
+
     const dropdown = document.getElementById('userDropdownMenu');
     if (dropdown) dropdown.style.display = 'none';
+
+    if (!isCloudListenerHealthy || !cloudUnsubscribeListener) {
+        attachCloudRealtimeListener(currentUser);
+    }
+
+    const res = await triggerCloudSync(true);
+    if (res && res.ok) {
+        showToast("✅ Đã đồng bộ dữ liệu lên Cloud thành công!");
+        const diagModal = document.getElementById('cloudDiagnosticModal');
+        if (diagModal && diagModal.style.display !== 'none') {
+            renderCloudDiagnosticBody();
+        }
+    } else {
+        openCloudDiagnosticModal();
+    }
+    return res;
 }
+
+function renderCloudDiagnosticBody() {
+    const bodyEl = document.getElementById('cloudDiagBody');
+    const titleEl = document.getElementById('cloudDiagTitle');
+    if (!bodyEl) return;
+
+    const uid = currentUser?.uid || '(Chưa đăng nhập)';
+    const email = currentUser?.email || '(Không có)';
+    const rulesConsoleUrl = 'https://console.firebase.google.com/project/vocab-master-460c7/firestore/rules';
+
+    if (!lastCloudError && currentUser && isCloudListenerHealthy) {
+        if (titleEl) titleEl.textContent = '☁️ Trạng thái Cloud Firestore: Hoạt động tốt';
+        bodyEl.innerHTML = `
+            <div class="cloud-diag-alert ok-alert">
+                ✅ <strong>Kết nối Cloud Firestore ổn định!</strong> Dữ liệu học phần, thư mục và tiến độ học của bạn đang được đồng bộ hai chiều bình thường.
+            </div>
+            <div class="cloud-diag-meta">
+                <div class="cloud-diag-meta-item">
+                    <span class="meta-lbl">Tài khoản Google</span>
+                    <strong>${escapeHtml(email)}</strong>
+                </div>
+                <div class="cloud-diag-meta-item">
+                    <span class="meta-lbl">User UID</span>
+                    <code>${escapeHtml(uid)}</code>
+                </div>
+                <div class="cloud-diag-meta-item">
+                    <span class="meta-lbl">Trạng thái Realtime</span>
+                    <strong style="color: var(--success);">Đang kết nối</strong>
+                </div>
+            </div>
+        `;
+        return;
+    }
+
+    const err = lastCloudError || {
+        code: !currentUser ? 'not-signed-in' : 'disconnected',
+        title: !currentUser ? 'Chưa đăng nhập tài khoản Google' : 'Chưa thiết lập kết nối lắng nghe Cloud',
+        hint: !currentUser ? 'Hãy đăng nhập Google để đồng bộ dữ liệu.' : 'Bấm "Thử kết nối lại Cloud" bên dưới để kiểm tra kết nối.',
+        rawMessage: '',
+        operation: 'Kiểm tra trạng thái'
+    };
+
+    if (titleEl) titleEl.textContent = '🔴 Chi tiết Lỗi đồng bộ Cloud';
+
+    const isPermissionError = err.code === 'permission-denied';
+    const isAuthError = err.code === 'unauthenticated' || err.code === 'not-signed-in';
+
+    let extraHelpHtml = '';
+    if (isPermissionError) {
+        extraHelpHtml = `
+            <div class="cloud-rules-card">
+                <div class="flex-between" style="flex-wrap: wrap; gap: 8px;">
+                    <strong style="font-size: 13.5px; color: var(--text-main);">🛠️ Cách khắc phục lỗi Hết hạn Rules Test Mode (mất 15 giây):</strong>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-outline btn-sm" onclick="copyFirestoreRulesSnippet()">📋 Copy Rules chuẩn</button>
+                        <a href="${rulesConsoleUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Mở Firebase Rules ↗</a>
+                    </div>
+                </div>
+                <ol class="cloud-rules-steps">
+                    <li>Bấm nút <strong>Mở Firebase Rules ↗</strong> ở trên (hoặc vào Firebase Console &rarr; project <code>vocab-master-460c7</code> &rarr; <strong>Firestore Database</strong> &rarr; tab <strong>Rules</strong>).</li>
+                    <li>Mặc định Rules <em>Test Mode</em> chỉ có hiệu lực <strong>30 ngày</strong> (hết hạn sau 21/11/2026). Hãy thay toàn bộ nội dung bằng đoạn Rule bảo mật vĩnh viễn bên dưới:</li>
+                    <li>Bấm <strong>Publish</strong> trên Firebase Console, sau đó quay lại đây bấm <strong>🔄 Thử kết nối lại Cloud</strong> (dữ liệu hiện tại trên máy bạn vẫn an toàn 100%).</li>
+                </ol>
+                <pre class="cloud-rules-pre" id="firestoreRulesCodePre">${escapeHtml(RECOMMENDED_FIRESTORE_RULES)}</pre>
+            </div>
+        `;
+    } else if (isAuthError) {
+        extraHelpHtml = `
+            <div class="cloud-rules-card">
+                <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 10px;">
+                    Phiên đăng nhập Google có thể đã hết hạn. Hãy bấm nút bên dưới để đăng nhập lại (dữ liệu trên máy sẽ được giữ nguyên nếu bạn đăng nhập lại trước khi đăng xuất, hoặc hãy <strong>Tải bản sao lưu JSON</strong> trước cho an toàn).
+                </p>
+                <button type="button" class="btn btn-primary btn-sm" onclick="loginWithGoogle()">🔑 Đăng nhập lại Google</button>
+            </div>
+        `;
+    }
+
+    bodyEl.innerHTML = `
+        <div class="cloud-diag-alert">
+            <div style="font-weight: 700; margin-bottom: 4px;">❌ ${escapeHtml(err.title)}</div>
+            <div>${escapeHtml(err.hint)}</div>
+            ${err.rawMessage ? `<div style="margin-top: 6px; font-size: 11.5px; opacity: 0.85;">Chi tiết kỹ thuật: <code>${escapeHtml(err.rawMessage)}</code></div>` : ''}
+        </div>
+        <div class="cloud-diag-meta">
+            <div class="cloud-diag-meta-item">
+                <span class="meta-lbl">Tài khoản</span>
+                <strong>${escapeHtml(email)}</strong>
+            </div>
+            <div class="cloud-diag-meta-item">
+                <span class="meta-lbl">Mã lỗi Firebase</span>
+                <code style="color: var(--danger);">${escapeHtml(err.code)}</code>
+            </div>
+            <div class="cloud-diag-meta-item">
+                <span class="meta-lbl">Thao tác bị lỗi</span>
+                <strong>${escapeHtml(err.operation || 'Sync')}</strong>
+            </div>
+        </div>
+        ${extraHelpHtml}
+    `;
+}
+
+window.openCloudDiagnosticModal = function() {
+    const dropdown = document.getElementById('userDropdownMenu');
+    if (dropdown) dropdown.style.display = 'none';
+    renderCloudDiagnosticBody();
+    const modal = document.getElementById('cloudDiagnosticModal');
+    if (modal) modal.style.display = 'flex';
+};
+
+window.closeCloudDiagnosticModal = function() {
+    const modal = document.getElementById('cloudDiagnosticModal');
+    if (modal) modal.style.display = 'none';
+};
+
+window.handleCloudModalBackdropClick = function(event) {
+    if (event && event.target && event.target.id === 'cloudDiagnosticModal') {
+        closeCloudDiagnosticModal();
+    }
+};
+
+window.copyFirestoreRulesSnippet = function() {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(RECOMMENDED_FIRESTORE_RULES).then(() => {
+            showToast('📋 Đã copy Firebase Rules chuẩn vào khay nhớ tạm!');
+        }).catch(() => {
+            showToast('⚠️ Hãy bôi đen và Ctrl+C đoạn code Rules ở khung dưới.');
+        });
+    } else {
+        showToast('⚠️ Hãy bôi đen và Ctrl+C đoạn code Rules ở khung dưới.');
+    }
+};
+
+window.reconnectCloudSync = async function() {
+    if (!currentUser || !firestoreDb) {
+        alert('Vui lòng đăng nhập tài khoản Google trước khi kết nối lại Cloud.');
+        return;
+    }
+
+    const btn = document.getElementById('btnReconnectCloud');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang kiểm tra lại...';
+    }
+
+    try {
+        attachCloudRealtimeListener(currentUser);
+        const res = await triggerCloudSync(true);
+        renderCloudDiagnosticBody();
+        if (res && res.ok) {
+            showToast('✅ Kết nối và đồng bộ Cloud đã hoạt động bình thường trở lại!');
+        } else {
+            showToast('❌ Vẫn chưa kết nối được Cloud. Hãy xem hướng dẫn trong bảng chẩn đoán.');
+        }
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = '🔄 Thử kết nối lại Cloud';
+        }
+    }
+};
 
 // Auto re-check and sync on Tab Resume / Visibility Change (for Edge Workspace sleeping tabs)
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && currentUser && firestoreDb) {
+        if (!isCloudListenerHealthy || !cloudUnsubscribeListener) {
+            attachCloudRealtimeListener(currentUser);
+        }
         const userDocRef = firestoreDb.collection('users').doc(currentUser.uid);
         userDocRef.get().then(docSnapshot => {
             if (docSnapshot.exists) {
@@ -5596,6 +5887,7 @@ document.addEventListener('visibilitychange', () => {
             }
         }).catch(err => {
             console.warn('[Firebase Cloud Resume Error]', err);
+            recordCloudError('Đọc dữ liệu khi quay lại tab', err);
         });
     }
 });
