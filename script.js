@@ -150,7 +150,7 @@ function executeUndo(action) {
             const { setIndex, items } = action.data;
             const answers = loadStudyAnswers(setIndex);
             const results = loadStudyResults(setIndex);
-            const set = setIndex === 'starred_hub' ? getStarredHubVirtualSet() : appData[setIndex];
+            const set = getSetByIndex(setIndex);
 
             items.forEach(item => {
                 answers[item.wordIndex] = item.answer;
@@ -220,7 +220,7 @@ function executeUndo(action) {
 
         case 'TOGGLE_STAR': {
             const { setIndex, wordIndex, prevStarred, isVirtual, originalSetIndex, originalWordIndex } = action.data;
-            const targetSet = setIndex === 'starred_hub' ? getStarredHubVirtualSet() : appData[setIndex];
+            const targetSet = getSetByIndex(setIndex);
             if (targetSet && targetSet.words[wordIndex]) {
                 targetSet.words[wordIndex].starred = prevStarred;
             }
@@ -306,7 +306,7 @@ function executeUndo(action) {
 
         case 'SWAP_WORDS': {
             const { setIndex, items } = action.data;
-            const targetSet = setIndex === 'starred_hub' ? getStarredHubVirtualSet() : appData[setIndex];
+            const targetSet = getSetByIndex(setIndex);
             const answers = loadStudyAnswers(setIndex);
             const results = loadStudyResults(setIndex);
 
@@ -379,7 +379,7 @@ function executeRedo(action) {
 
         case 'TOGGLE_STAR': {
             const { setIndex, wordIndex, newStarred, isVirtual, originalSetIndex, originalWordIndex } = action.data;
-            const targetSet = setIndex === 'starred_hub' ? getStarredHubVirtualSet() : appData[setIndex];
+            const targetSet = getSetByIndex(setIndex);
             if (targetSet && targetSet.words[wordIndex]) {
                 targetSet.words[wordIndex].starred = newStarred;
             }
@@ -471,7 +471,7 @@ function executeRedo(action) {
 
         case 'SWAP_WORDS': {
             const { setIndex, items } = action.data;
-            const targetSet = setIndex === 'starred_hub' ? getStarredHubVirtualSet() : appData[setIndex];
+            const targetSet = getSetByIndex(setIndex);
             const answers = loadStudyAnswers(setIndex);
             const results = loadStudyResults(setIndex);
 
@@ -543,7 +543,7 @@ window.performRedo = function() {
 
 // Current App View State
 let currentView = 'library'; // 'library', 'detail', 'test'
-let currentLibraryTab = 'sets'; // 'sets', 'folders'
+let currentLibraryTab = 'sets'; // 'sets', 'phrases', 'folders'
 let currentOpenedFolder = null; // null if browsing all folders, or string folderName when inside a folder
 let currentSetIndex = 0;
 let currentSetTab = 'study'; // 'study', 'phraseAI', 'manage', 'list'
@@ -553,16 +553,28 @@ let isAutoSpeakEnabled = true;
 let currentStudyFilter = 'all'; // 'all', 'starred'
 let currentListFilterStarred = false; // boolean for list tab
 
+function isPhraseSet(set) {
+    return Boolean(set && set.setType === 'phrase');
+}
+
+function isVirtualHubIndex(idx) {
+    return idx === 'starred_hub' || idx === 'starred_phrase_hub';
+}
+
+function getSetByIndex(index) {
+    if (index === 'starred_hub') return getStarredHubVirtualSet();
+    if (index === 'starred_phrase_hub') return getStarredPhraseHubVirtualSet();
+    return appData[index];
+}
+
 function getCurrentSet() {
-    if (currentSetIndex === 'starred_hub') {
-        return getStarredHubVirtualSet();
-    }
-    return appData[currentSetIndex];
+    return getSetByIndex(currentSetIndex);
 }
 
 function getStarredHubVirtualSet() {
     const starredWords = [];
     appData.forEach((set, sIdx) => {
+        if (isPhraseSet(set)) return; // Only Vocabulary sets in Sổ tay từ vựng
         (set.words || []).forEach((w, wIdx) => {
             if (w.starred) {
                 starredWords.push({
@@ -577,15 +589,40 @@ function getStarredHubVirtualSet() {
     return {
         title: "⭐ Sổ tay các từ cần ôn",
         folder: "Tổng hợp",
+        setType: "vocab",
         isVirtualStarredSet: true,
         words: starredWords
+    };
+}
+
+function getStarredPhraseHubVirtualSet() {
+    const starredPhrases = [];
+    appData.forEach((set, sIdx) => {
+        if (!isPhraseSet(set)) return; // Only Phrase sets in Sổ tay cụm từ
+        (set.words || []).forEach((w, wIdx) => {
+            if (w.starred) {
+                starredPhrases.push({
+                    ...w,
+                    _originalSetIndex: sIdx,
+                    _originalWordIndex: wIdx,
+                    _originSetTitle: set.title
+                });
+            }
+        });
+    });
+    return {
+        title: "⭐ Sổ tay cụm từ cần ôn",
+        folder: "Tổng hợp cụm từ",
+        setType: "phrase",
+        isVirtualStarredSet: true,
+        words: starredPhrases
     };
 }
 
 window.openStarredHubSet = function() {
     const hubSet = getStarredHubVirtualSet();
     if (hubSet.words.length === 0) {
-        alert("Bạn chưa có từ nào được đánh dấu ⭐. Hãy bấm vào biểu tượng ngôi sao bên cạnh mỗi từ vựng để thêm vào sổ tay cần ôn nhé!");
+        alert("Bạn chưa có từ vựng nào được đánh dấu ⭐. Hãy bấm vào biểu tượng ngôi sao bên cạnh mỗi từ vựng để thêm vào sổ tay cần ôn nhé!");
         return;
     }
     currentSetIndex = 'starred_hub';
@@ -593,6 +630,20 @@ window.openStarredHubSet = function() {
     currentStudyFilter = 'all';
     navigateTo('detail');
     switchSetTab('study');
+    saveNavState();
+};
+
+window.openStarredPhraseHubSet = function(startInAI = false) {
+    const hubSet = getStarredPhraseHubVirtualSet();
+    if (hubSet.words.length === 0) {
+        alert("Bạn chưa có cụm từ nào được đánh dấu ⭐. Hãy bấm vào ngôi sao bên cạnh cụm từ để thêm vào sổ tay cần ôn nhé!");
+        return;
+    }
+    currentSetIndex = 'starred_phrase_hub';
+    currentSetTab = startInAI ? 'phraseAI' : 'study';
+    currentStudyFilter = 'all';
+    navigateTo('detail');
+    switchSetTab(currentSetTab);
     saveNavState();
 };
 
@@ -694,34 +745,56 @@ window.navigateTo = function(viewName) {
 // ==========================================================================
 
 window.switchLibraryTab = function(tabName) {
-    currentLibraryTab = tabName;
-    document.getElementById('libTabSets').classList.toggle('active', tabName === 'sets');
-    document.getElementById('libTabFolders').classList.toggle('active', tabName === 'folders');
+    const validTabs = ['sets', 'phrases', 'folders'];
+    currentLibraryTab = validTabs.includes(tabName) ? tabName : 'sets';
 
-    document.getElementById('setsContainer').style.display = tabName === 'sets' ? 'block' : 'none';
-    document.getElementById('foldersContainer').style.display = tabName === 'folders' ? 'block' : 'none';
+    document.getElementById('libTabSets')?.classList.toggle('active', currentLibraryTab === 'sets');
+    document.getElementById('libTabPhrases')?.classList.toggle('active', currentLibraryTab === 'phrases');
+    document.getElementById('libTabFolders')?.classList.toggle('active', currentLibraryTab === 'folders');
+
+    const setsCont = document.getElementById('setsContainer');
+    const phrasesCont = document.getElementById('phrasesContainer');
+    const foldersCont = document.getElementById('foldersContainer');
+
+    if (setsCont) setsCont.style.display = currentLibraryTab === 'sets' ? 'block' : 'none';
+    if (phrasesCont) phrasesCont.style.display = currentLibraryTab === 'phrases' ? 'block' : 'none';
+    if (foldersCont) foldersCont.style.display = currentLibraryTab === 'folders' ? 'block' : 'none';
 
     renderLibrary();
     saveNavState();
 };
 
-function renderLibrary() {
-    // Sync counts
-    document.getElementById('totalSetsCount').textContent = appData.length;
-    document.getElementById('totalFoldersCount').textContent = folderData.length;
-
-    // Populate folder dropdown filter
-    const folderFilterSelect = document.getElementById('folderFilterSelect');
-    const currentSelectedFilter = folderFilterSelect.value;
-    folderFilterSelect.innerHTML = '<option value="">Tất cả thư mục</option>';
+function populateFolderFilterDropdown(selectId) {
+    const selectEl = document.getElementById(selectId);
+    if (!selectEl) return;
+    const prevVal = selectEl.value;
+    selectEl.innerHTML = '<option value="">Tất cả thư mục</option>';
     folderData.forEach(folder => {
         const fName = typeof folder === 'string' ? folder : folder.name;
         const fIcon = typeof folder === 'string' ? '📁' : (folder.icon || '📁');
-        folderFilterSelect.innerHTML += `<option value="${escapeHtml(fName)}" ${currentSelectedFilter === fName ? 'selected' : ''}>${fIcon} ${escapeHtml(fName)}</option>`;
+        selectEl.innerHTML += `<option value="${escapeHtml(fName)}" ${prevVal === fName ? 'selected' : ''}>${fIcon} ${escapeHtml(fName)}</option>`;
     });
+}
+
+function renderLibrary() {
+    const vocabCount = appData.filter(s => !isPhraseSet(s)).length;
+    const phraseCount = appData.filter(s => isPhraseSet(s)).length;
+
+    const totalSetsEl = document.getElementById('totalSetsCount');
+    const totalPhrasesEl = document.getElementById('totalPhrasesCount');
+    const totalFoldersEl = document.getElementById('totalFoldersCount');
+
+    if (totalSetsEl) totalSetsEl.textContent = vocabCount;
+    if (totalPhrasesEl) totalPhrasesEl.textContent = phraseCount;
+    if (totalFoldersEl) totalFoldersEl.textContent = folderData.length;
+
+    populateFolderFilterDropdown('folderFilterSelect');
+    populateFolderFilterDropdown('phraseFolderFilterSelect');
 
     if (currentLibraryTab === 'sets') {
         renderSetsCards();
+    } else if (currentLibraryTab === 'phrases') {
+        renderPhraseSetsCards();
     } else {
         if (currentOpenedFolder) {
             document.getElementById('foldersOverview').style.display = 'none';
@@ -735,96 +808,121 @@ function renderLibrary() {
     }
 }
 
-function renderSetsCards() {
-    const setsList = document.getElementById('setsList');
-    const emptyState = document.getElementById('emptySetsState');
-    const searchQuery = (document.getElementById('setSearchInput').value || '').trim().toLowerCase();
-    const folderFilter = document.getElementById('folderFilterSelect').value;
+function renderCardsByKind(kind) {
+    const isPhrase = kind === 'phrase';
+    const listEl = document.getElementById(isPhrase ? 'phrasesList' : 'setsList');
+    const emptyEl = document.getElementById(isPhrase ? 'emptyPhrasesState' : 'emptySetsState');
+    const searchEl = document.getElementById(isPhrase ? 'phraseSearchInput' : 'setSearchInput');
+    const folderFilterEl = document.getElementById(isPhrase ? 'phraseFolderFilterSelect' : 'folderFilterSelect');
 
-    setsList.innerHTML = '';
+    if (!listEl || !emptyEl) return;
 
-    // Count total starred words across all sets
-    let totalStarredWords = 0;
+    const searchQuery = (searchEl?.value || '').trim().toLowerCase();
+    const folderFilter = folderFilterEl?.value || '';
+
+    listEl.innerHTML = '';
+
+    // Count total starred items strictly within this kind (vocab vs phrase)
+    let totalStarredItems = 0;
     appData.forEach(s => {
+        if (isPhraseSet(s) !== isPhrase) return;
         (s.words || []).forEach(w => {
-            if (w.starred) totalStarredWords++;
+            if (w.starred) totalStarredItems++;
         });
     });
 
-    const filtered = appData.map((set, originalIndex) => ({ set, originalIndex })).filter(({ set }) => {
-        const matchSearch = set.title.toLowerCase().includes(searchQuery);
-        const matchFolder = !folderFilter || set.folder === folderFilter;
-        return matchSearch && matchFolder;
-    });
+    const filtered = appData
+        .map((set, originalIndex) => ({ set, originalIndex }))
+        .filter(({ set }) => {
+            if (isPhraseSet(set) !== isPhrase) return false;
+            const matchSearch = (set.title || '').toLowerCase().includes(searchQuery);
+            const matchFolder = !folderFilter || set.folder === folderFilter;
+            return matchSearch && matchFolder;
+        });
 
-    const showStarredHubCard = totalStarredWords > 0 && !folderFilter && (!searchQuery || 'sổ tay các từ cần ôn'.includes(searchQuery));
+    const hubTitleLower = isPhrase ? 'sổ tay cụm từ cần ôn' : 'sổ tay các từ cần ôn';
+    const showStarredHubCard = totalStarredItems > 0 && !folderFilter && (!searchQuery || hubTitleLower.includes(searchQuery));
 
     if (filtered.length === 0 && !showStarredHubCard) {
-        setsList.style.display = 'none';
-        emptyState.style.display = 'block';
+        listEl.style.display = 'none';
+        emptyEl.style.display = 'block';
         return;
     }
 
-    setsList.style.display = 'grid';
-    emptyState.style.display = 'none';
+    listEl.style.display = 'grid';
+    emptyEl.style.display = 'none';
 
-    // Render Starred Hub Card at top if available
     if (showStarredHubCard) {
         const hubCard = document.createElement('div');
         hubCard.className = 'set-card starred-hub-card';
-        hubCard.onclick = () => openStarredHubSet();
+        hubCard.onclick = () => isPhrase ? openStarredPhraseHubSet(false) : openStarredHubSet();
         hubCard.innerHTML = `
             <div>
                 <div class="set-card-meta flex-between">
                     <span class="set-card-folder starred-folder-tag">
                         ⭐ Ôn tập tập trung
                     </span>
-                    <span class="badge-smart-hub">Tự động tổng hợp</span>
+                    <span class="badge-smart-hub">${isPhrase ? 'Tổng hợp cụm từ' : 'Tự động tổng hợp'}</span>
                 </div>
-                <h3 class="set-card-title text-starred-title">⭐ Sổ tay các từ cần ôn</h3>
-                <p class="starred-card-desc">Gồm tất cả các từ bạn đã đánh dấu từ các học phần</p>
+                <h3 class="set-card-title text-starred-title">${isPhrase ? '⭐ Sổ tay cụm từ cần ôn' : '⭐ Sổ tay các từ cần ôn'}</h3>
+                <p class="starred-card-desc">${isPhrase ? 'Gồm tất cả các cụm từ bạn đã đánh dấu từ các bộ cụm từ' : 'Gồm tất cả các từ bạn đã đánh dấu từ các học phần'}</p>
             </div>
             <div class="set-card-footer">
-                <span class="set-card-count text-starred-count">⭐ <strong>${totalStarredWords}</strong> từ cần ôn</span>
+                <span class="set-card-count text-starred-count">⭐ <strong>${totalStarredItems}</strong> ${isPhrase ? 'cụm cần ôn' : 'từ cần ôn'}</span>
                 <div class="set-card-actions">
-                    <button class="btn btn-sm btn-practice-starred" onclick="event.stopPropagation(); openStarredHubSet()">
+                    ${isPhrase ? `<button class="btn btn-sm btn-outline" onclick="event.stopPropagation(); openStarredPhraseHubSet(true)" title="Mở chế độ Luyện cụm & Viết câu AI">🧠 Luyện AI</button>` : ''}
+                    <button class="btn btn-sm btn-practice-starred" onclick="event.stopPropagation(); ${isPhrase ? 'openStarredPhraseHubSet(false)' : 'openStarredHubSet()'}">
                         Luyện ngay 🚀
                     </button>
                 </div>
             </div>
         `;
-        setsList.appendChild(hubCard);
+        listEl.appendChild(hubCard);
     }
 
     filtered.forEach(({ set, originalIndex }) => {
         const folderName = set.folder || 'Chưa phân loại';
         const fMeta = getFolderMeta(folderName);
         const card = document.createElement('div');
-        card.className = 'set-card';
+        card.className = `set-card ${isPhrase ? 'phrase-set-card' : ''}`;
         card.onclick = () => openSet(originalIndex);
         card.innerHTML = `
             <div>
-                <div class="set-card-meta">
+                <div class="set-card-meta flex-between" style="gap: 6px;">
                     <span class="set-card-folder" style="color: ${fMeta.color}; background: ${fMeta.color}15; border: 1px solid ${fMeta.color}35;">
                         ${fMeta.icon} ${escapeHtml(folderName)}
                     </span>
+                    ${isPhrase ? '<span class="badge-phrase-type">🧩 Cụm từ</span>' : ''}
                 </div>
                 <h3 class="set-card-title">${escapeHtml(set.title)}</h3>
             </div>
             <div class="set-card-footer">
-                <span class="set-card-count">📚 <strong>${set.words.length}</strong> thuật ngữ</span>
+                <span class="set-card-count">${isPhrase ? '🧩' : '📚'} <strong>${set.words.length}</strong> ${isPhrase ? 'cụm từ' : 'thuật ngữ'}</span>
                 <div class="set-card-actions">
+                    ${isPhrase ? `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openPhraseAISet(${originalIndex})" title="Mở ngay phần Luyện cụm từ & Viết câu AI">🧠 Luyện AI</button>` : ''}
                     <button class="btn btn-outline btn-sm" onclick="event.stopPropagation(); openEditSetModal(${originalIndex})" title="Đổi tên / Chuyển thư mục">Sửa</button>
-                    <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); openDeleteSetModal(${originalIndex})" title="Xóa học phần" style="color: var(--danger);">Xóa</button>
+                    <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); openDeleteSetModal(${originalIndex})" title="Xóa ${isPhrase ? 'bộ cụm từ' : 'học phần'}" style="color: var(--danger);">Xóa</button>
                 </div>
             </div>
         `;
-        setsList.appendChild(card);
+        listEl.appendChild(card);
     });
+}
+
+function renderSetsCards() {
+    renderCardsByKind('vocab');
+}
+
+function renderPhraseSetsCards() {
+    renderCardsByKind('phrase');
 }
 
 window.filterSets = function() {
     renderSetsCards();
+};
+
+window.filterPhraseSets = function() {
+    renderPhraseSetsCards();
 };
 
 // ==========================================
@@ -851,7 +949,12 @@ function renderFoldersCards() {
 
     filtered.forEach(folder => {
         const setsInFolder = appData.filter(s => s.folder === folder.name);
+        const vocabInFolder = setsInFolder.filter(s => !isPhraseSet(s)).length;
+        const phraseInFolder = setsInFolder.filter(s => isPhraseSet(s)).length;
         const totalWords = setsInFolder.reduce((sum, s) => sum + s.words.length, 0);
+        const folderMetaText = phraseInFolder > 0
+            ? `${vocabInFolder} học phần • ${phraseInFolder} cụm từ • ${totalWords} mục`
+            : `${setsInFolder.length} học phần • ${totalWords} từ vựng`;
 
         const folderCard = document.createElement('div');
         folderCard.className = 'folder-card';
@@ -870,7 +973,7 @@ function renderFoldersCards() {
                         <div class="folder-name" title="${escapeHtml(folder.name)}">
                             ${escapeHtml(folder.name)}
                         </div>
-                        <div class="folder-count-badge">${setsInFolder.length} học phần • ${totalWords} từ vựng</div>
+                        <div class="folder-count-badge">${folderMetaText}</div>
                     </div>
                 </div>
             </div>
@@ -993,24 +1096,27 @@ function renderFolderContentsView() {
     emptyState.style.display = 'none';
 
     filteredSets.forEach(({ set, originalIndex }) => {
+        const isPhrase = isPhraseSet(set);
         const card = document.createElement('div');
-        card.className = 'set-card';
+        card.className = `set-card ${isPhrase ? 'phrase-set-card' : ''}`;
         card.onclick = () => openSet(originalIndex);
         card.innerHTML = `
             <div>
-                <div class="set-card-meta">
+                <div class="set-card-meta flex-between" style="gap: 6px;">
                     <span class="set-card-folder" style="color: ${folder.color}; background: ${folder.color}15; border: 1px solid ${folder.color}35;">
                         ${folder.icon} ${escapeHtml(folder.name)}
                     </span>
+                    <span class="${isPhrase ? 'badge-phrase-type' : 'badge-vocab-type'}">${isPhrase ? '🧩 Cụm từ' : '📚 Từ vựng'}</span>
                 </div>
                 <h3 class="set-card-title">${escapeHtml(set.title)}</h3>
             </div>
             <div class="set-card-footer">
-                <span class="set-card-count">📚 <strong>${set.words.length}</strong> thuật ngữ</span>
+                <span class="set-card-count">${isPhrase ? '🧩' : '📚'} <strong>${set.words.length}</strong> ${isPhrase ? 'cụm từ' : 'thuật ngữ'}</span>
                 <div class="set-card-actions">
+                    ${isPhrase ? `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); openPhraseAISet(${originalIndex})" title="Luyện cụm & Viết câu AI">🧠 Luyện AI</button>` : ''}
                     <button class="btn btn-outline btn-sm" onclick="event.stopPropagation(); openEditSetModal(${originalIndex})" title="Đổi tên / Chuyển thư mục">Sửa</button>
                     <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); removeSetFromFolder(${originalIndex})" title="Gỡ khỏi thư mục này">Gỡ</button>
-                    <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); openDeleteSetModal(${originalIndex})" title="Xóa học phần" style="color: var(--danger);">Xóa</button>
+                    <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); openDeleteSetModal(${originalIndex})" title="Xóa" style="color: var(--danger);">Xóa</button>
                 </div>
             </div>
         `;
@@ -1023,7 +1129,11 @@ window.filterInnerFolderSets = function() {
 };
 
 window.createNewSetInCurrentFolder = function() {
-    openCreateSetView(currentOpenedFolder);
+    openCreateSetView(currentOpenedFolder, null, 'vocab');
+};
+
+window.createNewPhraseSetInCurrentFolder = function() {
+    openCreateSetView(currentOpenedFolder, null, 'phrase');
 };
 
 window.removeSetFromFolder = function(setIndex) {
@@ -1328,24 +1438,115 @@ const WORD_TEMPLATES = {
             { eng: "merchandise", type: "n", vie: "hàng hóa thương mại" },
             { eng: "refund", type: "n", vie: "tiền hoàn lại, tiền trả lại" }
         ]
+    },
+    phrasalVerbs: {
+        title: "TOEIC Phrases: Cụm Động Từ Thông Dụng (Phrasal Verbs)",
+        setType: "phrase",
+        words: [
+            { eng: "abide by", type: "phr", vie: "tuân thủ theo (luật lệ, hợp đồng)" },
+            { eng: "carry out", type: "phr", vie: "tiến hành, thực hiện" },
+            { eng: "put off", type: "phr", vie: "trì hoãn" },
+            { eng: "call off", type: "phr", vie: "hủy bỏ" },
+            { eng: "look forward to", type: "phr", vie: "mong chờ, trông đợi" },
+            { eng: "comply with", type: "phr", vie: "tuân theo quy định" },
+            { eng: "turn down", type: "phr", vie: "từ chối (lời mời, đề nghị)" },
+            { eng: "take over", type: "phr", vie: "tiếp quản, đảm nhận" },
+            { eng: "account for", type: "phr", vie: "chiếm (bao nhiêu %), giải thích" },
+            { eng: "run out of", type: "phr", vie: "hết, cạn kiệt" }
+        ]
+    },
+    businessCollocations: {
+        title: "TOEIC Collocations: Cụm Từ Công Sở & Hợp Đồng",
+        setType: "phrase",
+        words: [
+            { eng: "make a decision", type: "col", vie: "đưa ra quyết định" },
+            { eng: "reach an agreement", type: "col", vie: "đạt được thỏa thuận" },
+            { eng: "meet the deadline", type: "col", vie: "kịp thời hạn chót" },
+            { eng: "take into account", type: "col", vie: "xem xét, cân nhắc kỹ" },
+            { eng: "in charge of", type: "prep", vie: "phụ trách, chịu trách nhiệm" },
+            { eng: "get promoted", type: "phr", vie: "được thăng chức" },
+            { eng: "attend a conference", type: "col", vie: "tham dự hội nghị" },
+            { eng: "sign a contract", type: "col", vie: "ký kết hợp đồng" },
+            { eng: "submit a report", type: "col", vie: "nộp báo cáo" },
+            { eng: "on behalf of", type: "prep", vie: "thay mặt cho ai đó" }
+        ]
     }
 };
 
 let createSetRowIdCounter = 0;
 let createSetRows = [];
 let editingSetIndex = null; // null = create new, number = edit existing set
+let createSetType = 'vocab'; // 'vocab' | 'phrase'
 
-window.createNewSet = function() {
-    openCreateSetView(currentOpenedFolder || null);
+function updateCreateSetTypeUI() {
+    const isPhrase = createSetType === 'phrase';
+    document.getElementById('createTypeBtnVocab')?.classList.toggle('active', !isPhrase);
+    document.getElementById('createTypeBtnPhrase')?.classList.toggle('active', isPhrase);
+
+    const isEditing = editingSetIndex !== null && appData[editingSetIndex];
+    const mainHeading = document.getElementById('createSetMainHeading');
+    const saveBtn = document.getElementById('btnSaveCreatedSet');
+    const titleLabel = document.getElementById('newSetTitleLabel');
+    const titleInput = document.getElementById('newSetTitleInput');
+    const chipsContainer = document.getElementById('createSetSuggestionChips');
+
+    if (mainHeading) {
+        mainHeading.textContent = isEditing
+            ? (isPhrase ? '✏️ Chỉnh sửa bộ cụm từ' : '✏️ Chỉnh sửa học phần')
+            : (isPhrase ? '🧩 Tạo bộ cụm từ mới' : '✨ Tạo học phần mới');
+    }
+    if (saveBtn) {
+        saveBtn.textContent = isEditing
+            ? '💾 Lưu thay đổi'
+            : (isPhrase ? '🚀 Hoàn tất & Tạo bộ cụm từ' : '🚀 Hoàn tất & Tạo học phần');
+    }
+    if (titleLabel) {
+        titleLabel.innerHTML = `${isPhrase ? 'Tiêu đề bộ cụm từ' : 'Tiêu đề học phần'} <span class="required">*</span>`;
+    }
+    if (titleInput) {
+        titleInput.placeholder = isPhrase
+            ? 'Ví dụ: Collocations Công sở & Hợp đồng TOEIC...'
+            : 'Ví dụ: TOEIC 600+ Hợp đồng & Đàm phán...';
+    }
+    if (chipsContainer) {
+        const chips = isPhrase
+            ? [
+                { label: 'Phrasal Verbs TOEIC', val: 'Phrasal Verbs TOEIC Thông Dụng' },
+                { label: 'Collocations Công sở', val: 'Collocations Văn Phòng & Hợp Đồng' },
+                { label: 'Cụm Giới từ Part 5', val: 'Cụm Giới Từ TOEIC Part 5' },
+                { label: 'TOEIC Writing Cụm Từ', val: 'Cụm Từ Trọng Tâm TOEIC Writing' }
+            ]
+            : [
+                { label: 'TOEIC Part 5 & 6', val: 'TOEIC Part 5 & 6 Căn Bản' },
+                { label: 'Hợp đồng & Pháp lý', val: 'TOEIC Từ vựng Hợp đồng & Pháp lý' },
+                { label: 'Văn phòng & Công sở', val: 'Từ vựng Văn phòng & Giao tiếp Công sở' },
+                { label: 'Marketing & Quảng cáo', val: 'Tiếng Anh Tiếp thị & Quảng cáo' },
+                { label: 'IELTS Essential', val: 'IELTS Academic Essential Words' }
+            ];
+        chipsContainer.innerHTML = '<span class="suggestion-chip-label">Gợi ý nhanh:</span>' +
+            chips.map(c => `<button type="button" class="chip" onclick="applyTitleSuggestion('${escapeJsString(c.val)}')">${escapeHtml(c.label)}</button>`).join('');
+    }
+}
+
+window.setCreateSetType = function(type) {
+    createSetType = type === 'phrase' ? 'phrase' : 'vocab';
+    updateCreateSetTypeUI();
+    renderCreateSetWordRows();
 };
 
-window.openCreateSetView = function(preselectedFolder = null, editIndex = null) {
-    editingSetIndex = editIndex;
+window.createNewSet = function() {
+    openCreateSetView(currentOpenedFolder || null, null, 'vocab');
+};
+
+window.createNewPhraseSet = function() {
+    openCreateSetView(currentOpenedFolder || null, null, 'phrase');
+};
+
+window.openCreateSetView = function(preselectedFolder = null, editIndex = null, forcedType = null) {
+    editingSetIndex = (editIndex !== null && !isVirtualHubIndex(editIndex)) ? editIndex : null;
     createSetRows = [];
     createSetRowIdCounter = 0;
 
-    const mainHeading = document.getElementById('createSetMainHeading');
-    const saveBtn = document.getElementById('btnSaveCreatedSet');
     const titleInput = document.getElementById('newSetTitleInput');
     const descInput = document.getElementById('newSetDescInput');
     const folderSelect = document.getElementById('newSetFolderSelect');
@@ -1360,10 +1561,9 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null) 
 
     let targetFolder = preselectedFolder || 'Chưa phân loại';
 
-    if (editIndex !== null && appData[editIndex]) {
-        const set = appData[editIndex];
-        mainHeading.textContent = '✏️ Chỉnh sửa học phần';
-        saveBtn.textContent = '💾 Lưu thay đổi';
+    if (editingSetIndex !== null && appData[editingSetIndex]) {
+        const set = appData[editingSetIndex];
+        createSetType = forcedType || (isPhraseSet(set) ? 'phrase' : 'vocab');
         titleInput.value = set.title || '';
         descInput.value = set.description || '';
         targetFolder = set.folder || 'Chưa phân loại';
@@ -1376,7 +1576,8 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null) 
                     id: createSetRowIdCounter,
                     eng: w.eng || '',
                     type: w.type || '',
-                    vie: w.vie || ''
+                    vie: w.vie || '',
+                    starred: !!w.starred
                 });
             });
         } else {
@@ -1386,8 +1587,7 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null) 
             }
         }
     } else {
-        mainHeading.textContent = '✨ Tạo học phần mới';
-        saveBtn.textContent = '🚀 Hoàn tất & Tạo học phần';
+        createSetType = forcedType === 'phrase' ? 'phrase' : 'vocab';
         titleInput.value = '';
         descInput.value = '';
 
@@ -1399,6 +1599,7 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null) 
     }
 
     folderSelect.value = targetFolder;
+    updateCreateSetTypeUI();
 
     navigateTo('createSet');
     renderCreateSetWordRows();
@@ -1410,9 +1611,10 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null) 
 function renderCreateSetWordRows() {
     const container = document.getElementById('createSetWordRowsList');
     container.innerHTML = '';
+    const isPhrase = createSetType === 'phrase';
 
     const badge = document.getElementById('createSetCardCountBadge');
-    badge.textContent = `${createSetRows.length} thẻ từ vựng`;
+    badge.textContent = `${createSetRows.length} ${isPhrase ? 'thẻ cụm từ' : 'thẻ từ vựng'}`;
 
     createSetRows.forEach((row, index) => {
         const card = document.createElement('div');
@@ -1430,21 +1632,21 @@ function renderCreateSetWordRows() {
             </div>
             <div class="create-word-card-inputs">
                 <div class="create-input-group col-eng">
-                    <input type="text" class="create-word-input input-eng" placeholder="Nhập từ tiếng Anh..." value="${escapeHtml(row.eng)}" oninput="handleCreateWordInput(${row.id}, 'eng', this.value)" autocomplete="off">
-                    <span class="create-input-label">THUẬT NGỮ (TIẾNG ANH)</span>
+                    <input type="text" class="create-word-input input-eng" placeholder="${isPhrase ? 'Ví dụ: comply with, get promoted...' : 'Nhập từ tiếng Anh...'}" value="${escapeHtml(row.eng)}" oninput="handleCreateWordInput(${row.id}, 'eng', this.value)" autocomplete="off">
+                    <span class="create-input-label">${isPhrase ? 'CỤM TỪ / COLLOCATION (TIẾNG ANH)' : 'THUẬT NGỮ (TIẾNG ANH)'}</span>
                 </div>
                 <div class="create-input-group col-type">
-                    <input type="text" class="create-word-input input-type text-center" placeholder="n, v, adj..." value="${escapeHtml(row.type)}" oninput="handleCreateWordInput(${row.id}, 'type', this.value)" autocomplete="off">
+                    <input type="text" class="create-word-input input-type text-center" placeholder="${isPhrase ? 'phr, col...' : 'n, v, adj...'}" value="${escapeHtml(row.type)}" oninput="handleCreateWordInput(${row.id}, 'type', this.value)" autocomplete="off">
                     <div class="quick-type-mini-chips">
-                        <span onclick="setRowType(${row.id}, 'n')">n</span>
-                        <span onclick="setRowType(${row.id}, 'v')">v</span>
-                        <span onclick="setRowType(${row.id}, 'adj')">adj</span>
-                        <span onclick="setRowType(${row.id}, 'adv')">adv</span>
+                        ${isPhrase
+                            ? `<span onclick="setRowType(${row.id}, 'phr')">phr</span><span onclick="setRowType(${row.id}, 'col')">col</span><span onclick="setRowType(${row.id}, 'idm')">idm</span><span onclick="setRowType(${row.id}, 'prep')">prep</span>`
+                            : `<span onclick="setRowType(${row.id}, 'n')">n</span><span onclick="setRowType(${row.id}, 'v')">v</span><span onclick="setRowType(${row.id}, 'adj')">adj</span><span onclick="setRowType(${row.id}, 'adv')">adv</span>`
+                        }
                     </div>
-                    <span class="create-input-label">LOẠI TỪ</span>
+                    <span class="create-input-label">${isPhrase ? 'DẠNG CỤM' : 'LOẠI TỪ'}</span>
                 </div>
                 <div class="create-input-group col-vie">
-                    <input type="text" class="create-word-input input-vie" placeholder="Nhập định nghĩa tiếng Việt..." value="${escapeHtml(row.vie)}" oninput="handleCreateWordInput(${row.id}, 'vie', this.value)" onkeydown="handleCreateWordKeydown(event, ${row.id})" autocomplete="off">
+                    <input type="text" class="create-word-input input-vie" placeholder="Nhập nghĩa tiếng Việt..." value="${escapeHtml(row.vie)}" oninput="handleCreateWordInput(${row.id}, 'vie', this.value)" onkeydown="handleCreateWordKeydown(event, ${row.id})" autocomplete="off">
                     <span class="create-input-label">ĐỊNH NGHĨA (TIẾNG VIỆT)</span>
                 </div>
             </div>
@@ -1592,6 +1794,11 @@ document.addEventListener('click', (e) => {
 window.insertWordTemplate = function(type) {
     const template = WORD_TEMPLATES[type];
     if (!template) return;
+
+    if (template.setType === 'phrase' && createSetType !== 'phrase') {
+        createSetType = 'phrase';
+        updateCreateSetTypeUI();
+    }
 
     const titleInput = document.getElementById('newSetTitleInput');
     if (!titleInput.value.trim()) {
@@ -1742,12 +1949,15 @@ window.saveNewSet = function() {
         const type = r.type.trim();
         const vie = r.vie.trim();
         if (eng || vie) {
-            cleanWords.push({ eng, type, vie });
+            const wObj = { eng, type, vie };
+            if (r.starred) wObj.starred = true;
+            cleanWords.push(wObj);
         }
     });
 
     if (cleanWords.length === 0) {
-        if (!confirm("Học phần này hiện chưa có thẻ từ vựng nào. Bạn có chắc muốn tạo học phần trống không?")) {
+        const label = createSetType === 'phrase' ? 'bộ cụm từ' : 'học phần';
+        if (!confirm(`${label.charAt(0).toUpperCase() + label.slice(1)} này hiện chưa có thẻ nào. Bạn có chắc muốn tạo trống không?`)) {
             return;
         }
     }
@@ -1757,6 +1967,7 @@ window.saveNewSet = function() {
         appData[editingSetIndex].title = title;
         appData[editingSetIndex].folder = folder;
         appData[editingSetIndex].description = description;
+        appData[editingSetIndex].setType = createSetType;
         appData[editingSetIndex].words = cleanWords;
         saveAppData();
         openSet(editingSetIndex);
@@ -1766,6 +1977,7 @@ window.saveNewSet = function() {
             title,
             folder,
             description,
+            setType: createSetType,
             words: cleanWords
         };
         appData.push(newSet);
@@ -1784,11 +1996,11 @@ window.cancelCreateSet = function() {
         }
     }
 
+    navigateTo('library');
     if (currentOpenedFolder) {
-        navigateTo('library');
         switchLibraryTab('folders');
-    } else {
-        navigateTo('library');
+    } else if (createSetType === 'phrase') {
+        switchLibraryTab('phrases');
     }
 };
 
@@ -1896,11 +2108,25 @@ window.openSet = function(index) {
     saveNavState();
 };
 
+window.openPhraseAISet = function(index) {
+    currentSetIndex = index;
+    currentSetTab = 'phraseAI';
+    navigateTo('detail');
+    switchSetTab('phraseAI');
+    saveNavState();
+};
+
 window.goBackFromSetDetail = function() {
     if (typeof clearRowSelection === 'function') clearRowSelection(false);
+    const set = getCurrentSet();
+    const wasPhrase = isPhraseSet(set);
     navigateTo('library');
     if (currentOpenedFolder) {
         switchLibraryTab('folders');
+    } else if (wasPhrase) {
+        switchLibraryTab('phrases');
+    } else {
+        switchLibraryTab('sets');
     }
     saveNavState();
 };
@@ -1912,10 +2138,36 @@ function renderSetDetail() {
         return;
     }
 
-    const isHub = currentSetIndex === 'starred_hub';
+    const isHub = isVirtualHubIndex(currentSetIndex);
+    const isPhrase = isPhraseSet(set);
+
+    const phraseTabBtn = document.getElementById('setTabPhraseAI');
+    if (phraseTabBtn) {
+        // Strictly hide Phrase/AI tab on regular Vocabulary sets ("còn từ vựng thì vẫn như trước đó")
+        phraseTabBtn.style.display = isPhrase ? 'inline-flex' : 'none';
+    }
+
     const manageTabBtn = document.getElementById('setTabManage');
     if (manageTabBtn) {
         manageTabBtn.style.display = isHub ? 'none' : 'inline-flex';
+        manageTabBtn.innerHTML = isPhrase ? '➕ Thêm &amp; Quản lý cụm' : '➕ Thêm &amp; Quản lý từ';
+    }
+
+    const listTabLabel = document.getElementById('setListTabLabel');
+    if (listTabLabel) {
+        listTabLabel.textContent = isPhrase ? '📋 Danh sách cụm' : '📋 Danh sách từ';
+    }
+
+    // Never allow Vocab set to stay stuck on phraseAI tab
+    if (!isPhrase && currentSetTab === 'phraseAI') {
+        currentSetTab = 'study';
+        const studyBtn = document.getElementById('setTabStudy');
+        const studySec = document.getElementById('setStudySection');
+        const phraseSec = document.getElementById('setPhraseAISection');
+        if (studyBtn) studyBtn.classList.add('active');
+        if (phraseTabBtn) phraseTabBtn.classList.remove('active');
+        if (studySec) studySec.style.display = 'block';
+        if (phraseSec) phraseSec.style.display = 'none';
     }
 
     const fMeta = getFolderMeta(set.folder);
@@ -1923,7 +2175,9 @@ function renderSetDetail() {
     const detailFolderEl = document.getElementById('detailSetFolder');
     detailFolderEl.textContent = `${fMeta.icon} ${set.folder || 'Chưa phân loại'}`;
     detailFolderEl.style.color = isHub ? '#f59e0b' : fMeta.color;
-    document.getElementById('detailWordCount').textContent = isHub ? `${set.words.length} từ cần ôn` : `${set.words.length} thuật ngữ`;
+    document.getElementById('detailWordCount').textContent = isHub
+        ? `${set.words.length} ${isPhrase ? 'cụm cần ôn' : 'từ cần ôn'}`
+        : `${set.words.length} ${isPhrase ? 'cụm từ' : 'thuật ngữ'}`;
     document.getElementById('setListWordCount').textContent = set.words.length;
 
     if (currentSetTab === 'study') {
@@ -1945,6 +2199,12 @@ function renderSetDetail() {
 
 window.switchSetTab = function(tabName) {
     if (typeof clearRowSelection === 'function') clearRowSelection(false);
+    const set = getCurrentSet();
+    const isPhrase = isPhraseSet(set);
+    if (tabName === 'phraseAI' && !isPhrase) {
+        tabName = 'study';
+    }
+
     currentSetTab = tabName;
     document.getElementById('setTabStudy').classList.toggle('active', tabName === 'study');
     const phraseTabBtn = document.getElementById('setTabPhraseAI');
@@ -1965,6 +2225,7 @@ window.switchSetTab = function(tabName) {
 // --- STUDY ANSWERS & RESULTS PERSISTENCE (LOCALSTORAGE) ---
 function getStudyStorageKey(index) {
     if (index === 'starred_hub') return 'toeic_study_answers_starred_hub';
+    if (index === 'starred_phrase_hub') return 'toeic_study_answers_starred_phrase_hub';
     const set = appData[index];
     if (set && set.title) {
         const safeTitle = (set.title || '').replace(/[^a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF]/g, '_').slice(0, 40);
@@ -1975,6 +2236,7 @@ function getStudyStorageKey(index) {
 
 function getStudyResultsKey(index) {
     if (index === 'starred_hub') return 'toeic_study_results_starred_hub';
+    if (index === 'starred_phrase_hub') return 'toeic_study_results_starred_phrase_hub';
     const set = appData[index];
     if (set && set.title) {
         const safeTitle = (set.title || '').replace(/[^a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF]/g, '_').slice(0, 40);
@@ -3447,18 +3709,19 @@ function renderTestSetsSelection() {
 
     appData.forEach((set, index) => {
         const isDefaultChecked = activeTestState.selectedSetIndices.length === 0 ? true : activeTestState.selectedSetIndices.includes(index);
-        
+        const isPhrase = isPhraseSet(set);
+
         const item = document.createElement('label');
         item.className = `select-set-item ${isDefaultChecked ? 'selected' : ''}`;
         item.innerHTML = `
             <div class="set-check-wrap">
                 <input type="checkbox" class="custom-checkbox" value="${index}" ${isDefaultChecked ? 'checked' : ''} onchange="handleSetSelectionChange()">
                 <div>
-                    <div class="set-check-title">${escapeHtml(set.title)}</div>
-                    <div class="set-check-meta">📁 ${escapeHtml(set.folder || 'Chưa phân loại')}</div>
+                    <div class="set-check-title">${isPhrase ? '🧩 ' : ''}${escapeHtml(set.title)}</div>
+                    <div class="set-check-meta">📁 ${escapeHtml(set.folder || 'Chưa phân loại')} • ${isPhrase ? 'Bộ cụm từ' : 'Học phần từ vựng'}</div>
                 </div>
             </div>
-            <span class="badge ${set.words.length > 0 ? 'badge-info' : 'badge-danger'}">${set.words.length} từ</span>
+            <span class="badge ${set.words.length > 0 ? 'badge-info' : 'badge-danger'}">${set.words.length} ${isPhrase ? 'cụm' : 'từ'}</span>
         `;
         container.appendChild(item);
     });
@@ -4162,6 +4425,11 @@ window.openEditSetModal = function(index) {
         folderSelect.innerHTML += `<option value="${escapeHtml(fName)}" ${set.folder === fName ? 'selected' : ''}>${fIcon} ${escapeHtml(fName)}</option>`;
     });
 
+    const typeSelect = document.getElementById('editSetTypeSelect');
+    if (typeSelect) {
+        typeSelect.value = isPhraseSet(set) ? 'phrase' : 'vocab';
+    }
+
     document.getElementById('editSetModal').style.display = 'flex';
 };
 
@@ -4174,10 +4442,13 @@ document.getElementById('btnSaveSetInfo').onclick = function() {
     if (setIdxToEdit > -1) {
         const newTitle = document.getElementById('editSetTitleInput').value.trim();
         const newFolder = document.getElementById('editSetFolderSelect').value;
+        const typeSelect = document.getElementById('editSetTypeSelect');
+        const newType = typeSelect ? typeSelect.value : (appData[setIdxToEdit].setType || 'vocab');
 
         if (newTitle) {
             appData[setIdxToEdit].title = newTitle;
             appData[setIdxToEdit].folder = newFolder;
+            appData[setIdxToEdit].setType = newType === 'phrase' ? 'phrase' : 'vocab';
             saveAppData();
             renderLibrary();
             closeEditSetModal();
@@ -4973,7 +5244,7 @@ function renderPhraseAIWorkspace() {
     };
 
     const spec = stageSpecs[currentPhraseStage] || stageSpecs.part1;
-    const isHub = currentSetIndex === 'starred_hub';
+    const isHub = isVirtualHubIndex(currentSetIndex);
 
     const poolChipsHtml = items.length > 0
         ? items.slice(0, 24).map(it => `
@@ -5119,19 +5390,23 @@ function restoreNavState() {
         currentPhraseFilter = navState.currentPhraseFilter;
     }
 
-    // 2. Restore library sub-tab (sets or folders)
+    // 2. Restore library sub-tab (sets, phrases, or folders)
     if (navState.currentLibraryTab) {
-        currentLibraryTab = navState.currentLibraryTab;
+        currentLibraryTab = ['sets', 'phrases', 'folders'].includes(navState.currentLibraryTab)
+            ? navState.currentLibraryTab
+            : 'sets';
         const btnSets = document.getElementById('libTabSets');
+        const btnPhrases = document.getElementById('libTabPhrases');
         const btnFolders = document.getElementById('libTabFolders');
         const setsCont = document.getElementById('setsContainer');
+        const phrasesCont = document.getElementById('phrasesContainer');
         const foldersCont = document.getElementById('foldersContainer');
-        if (btnSets && btnFolders && setsCont && foldersCont) {
-            btnSets.classList.toggle('active', currentLibraryTab === 'sets');
-            btnFolders.classList.toggle('active', currentLibraryTab === 'folders');
-            setsCont.style.display = currentLibraryTab === 'sets' ? 'block' : 'none';
-            foldersCont.style.display = currentLibraryTab === 'folders' ? 'block' : 'none';
-        }
+        if (btnSets) btnSets.classList.toggle('active', currentLibraryTab === 'sets');
+        if (btnPhrases) btnPhrases.classList.toggle('active', currentLibraryTab === 'phrases');
+        if (btnFolders) btnFolders.classList.toggle('active', currentLibraryTab === 'folders');
+        if (setsCont) setsCont.style.display = currentLibraryTab === 'sets' ? 'block' : 'none';
+        if (phrasesCont) phrasesCont.style.display = currentLibraryTab === 'phrases' ? 'block' : 'none';
+        if (foldersCont) foldersCont.style.display = currentLibraryTab === 'folders' ? 'block' : 'none';
     }
 
     // 3. Restore opened folder explorer if user was inside one
@@ -5140,7 +5415,7 @@ function restoreNavState() {
     }
 
     // 4. Restore target view
-    if (navState.currentView === 'detail' && (navState.currentSetIndex === 'starred_hub' || (typeof navState.currentSetIndex === 'number' && appData[navState.currentSetIndex]))) {
+    if (navState.currentView === 'detail' && (isVirtualHubIndex(navState.currentSetIndex) || (typeof navState.currentSetIndex === 'number' && appData[navState.currentSetIndex]))) {
         currentSetIndex = navState.currentSetIndex;
         currentSetTab = navState.currentSetTab || 'study';
         navigateTo('detail');

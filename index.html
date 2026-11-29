@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.12.1">
+    <link rel="stylesheet" href="style.css?v=1.13.0">
 </head>
 <body>
     <!-- ========================================== -->
@@ -122,12 +122,15 @@
             <div class="view-header">
                 <div>
                     <h1 class="view-title">Thư viện của bạn</h1>
-                    <p class="view-desc">Quản lý các học phần từ vựng và thư mục chuyên đề</p>
+                    <p class="view-desc">Quản lý riêng biệt học phần từ vựng, bộ cụm từ (collocations) và thư mục chuyên đề</p>
                 </div>
                 <div class="view-actions">
                     <button class="btn btn-primary" onclick="createNewSet()">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                         <span>Tạo học phần</span>
+                    </button>
+                    <button class="btn btn-outline" onclick="createNewPhraseSet()">
+                        <span>🧩 Tạo bộ cụm từ</span>
                     </button>
                     <button class="btn btn-secondary" onclick="createNewFolder()">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
@@ -139,19 +142,22 @@
             <!-- Library Sub-tabs -->
             <div class="tab-pill-group">
                 <button id="libTabSets" class="tab-pill active" onclick="switchLibraryTab('sets')">
-                    Học phần (<span id="totalSetsCount">0</span>)
+                    📚 Học phần (<span id="totalSetsCount">0</span>)
+                </button>
+                <button id="libTabPhrases" class="tab-pill" onclick="switchLibraryTab('phrases')">
+                    🧩 Cụm từ (<span id="totalPhrasesCount">0</span>)
                 </button>
                 <button id="libTabFolders" class="tab-pill" onclick="switchLibraryTab('folders')">
-                    Thư mục (<span id="totalFoldersCount">0</span>)
+                    📁 Thư mục (<span id="totalFoldersCount">0</span>)
                 </button>
             </div>
 
-            <!-- Tab: Sets List -->
+            <!-- Tab: Sets List (Từ vựng) -->
             <div id="setsContainer" class="tab-panel active">
                 <div class="search-filter-bar">
                     <div class="search-box">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                        <input type="text" id="setSearchInput" placeholder="Tìm kiếm học phần..." oninput="filterSets()">
+                        <input type="text" id="setSearchInput" placeholder="Tìm kiếm học phần từ vựng..." oninput="filterSets()">
                     </div>
                     <select id="folderFilterSelect" class="filter-select" onchange="filterSets()">
                         <option value="">Tất cả thư mục</option>
@@ -160,9 +166,32 @@
                 <div id="setsList" class="cards-grid"></div>
                 <div id="emptySetsState" class="empty-state" style="display: none;">
                     <div class="empty-icon">📖</div>
-                    <h3>Chưa có học phần nào</h3>
-                    <p>Hãy bấm "+ Tạo học phần" hoặc nạp dữ liệu mẫu để bắt đầu học ngay.</p>
+                    <h3>Chưa có học phần từ vựng nào</h3>
+                    <p>Hãy bấm "+ Tạo học phần" để bắt đầu xây dựng kho từ vựng của bạn.</p>
                     <button class="btn btn-primary" onclick="createNewSet()">+ Tạo học phần ngay</button>
+                </div>
+            </div>
+
+            <!-- Tab: Phrases List (Cụm từ & Luyện câu AI) -->
+            <div id="phrasesContainer" class="tab-panel" style="display: none;">
+                <div class="search-filter-bar">
+                    <div class="search-box">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                        <input type="text" id="phraseSearchInput" placeholder="Tìm kiếm bộ cụm từ (collocations)..." oninput="filterPhraseSets()">
+                    </div>
+                    <select id="phraseFolderFilterSelect" class="filter-select" onchange="filterPhraseSets()">
+                        <option value="">Tất cả thư mục</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" onclick="createNewPhraseSet()">
+                        + Tạo bộ cụm từ
+                    </button>
+                </div>
+                <div id="phrasesList" class="cards-grid"></div>
+                <div id="emptyPhrasesState" class="empty-state" style="display: none;">
+                    <div class="empty-icon">🧩</div>
+                    <h3>Chưa có bộ cụm từ nào</h3>
+                    <p>Tạo riêng các bộ cụm từ (collocations, phrasal verbs) để vừa gõ bảng vừa luyện viết câu 4 cấp độ cùng AI.</p>
+                    <button class="btn btn-primary" onclick="createNewPhraseSet()">+ Tạo bộ cụm từ đầu tiên</button>
                 </div>
             </div>
 
@@ -224,8 +253,11 @@
                             <button class="btn btn-primary btn-sm" onclick="createNewSetInCurrentFolder()">
                                 + Tạo học phần tại đây
                             </button>
+                            <button class="btn btn-outline btn-sm" onclick="createNewPhraseSetInCurrentFolder()">
+                                + Tạo cụm từ tại đây
+                            </button>
                             <button class="btn btn-secondary btn-sm" onclick="openFolderManageModal(currentOpenedFolder)">
-                                📥 Thêm học phần có sẵn
+                                📥 Thêm bộ có sẵn
                             </button>
                             <button class="btn btn-outline btn-sm" onclick="testCurrentFolderSets()" title="Luyện tập tất cả các từ trong thư mục này">
                                 🎯 Kiểm tra thư mục
@@ -287,12 +319,24 @@
 
             <!-- Set Meta Info Card -->
             <div class="panel-card create-set-meta-card">
+                <div class="set-type-switch-row">
+                    <span class="set-type-label">Loại nội dung:</span>
+                    <div class="set-type-pills">
+                        <button type="button" id="createTypeBtnVocab" class="type-switch-pill active" onclick="setCreateSetType('vocab')">
+                            📚 Học phần Từ vựng
+                        </button>
+                        <button type="button" id="createTypeBtnPhrase" class="type-switch-pill" onclick="setCreateSetType('phrase')">
+                            🧩 Bộ Cụm từ (Luyện câu AI)
+                        </button>
+                    </div>
+                </div>
+
                 <div class="form-group">
-                    <label for="newSetTitleInput" class="large-label">Tiêu đề học phần <span class="required">*</span></label>
+                    <label for="newSetTitleInput" id="newSetTitleLabel" class="large-label">Tiêu đề học phần <span class="required">*</span></label>
                     <input type="text" id="newSetTitleInput" class="form-input large-input" placeholder="Ví dụ: TOEIC 600+ Hợp đồng & Đàm phán..." autocomplete="off">
                     
                     <!-- Quick Suggestion Title Chips -->
-                    <div class="suggestion-chips-row">
+                    <div class="suggestion-chips-row" id="createSetSuggestionChips">
                         <span class="suggestion-chip-label">Gợi ý nhanh:</span>
                         <button type="button" class="chip" onclick="applyTitleSuggestion('TOEIC Part 5 & 6 Căn Bản')">TOEIC Part 5 & 6</button>
                         <button type="button" class="chip" onclick="applyTitleSuggestion('TOEIC Từ vựng Hợp đồng & Pháp lý')">Hợp đồng & Pháp lý</button>
@@ -329,6 +373,8 @@
                             <div class="dropdown-item" onclick="insertWordTemplate('marketing')">📢 10 từ: Tiếp thị (Marketing)</div>
                             <div class="dropdown-item" onclick="insertWordTemplate('office')">💼 10 từ: Công sở (Office Life)</div>
                             <div class="dropdown-item" onclick="insertWordTemplate('shopping')">🛒 10 từ: Mua sắm (Shopping)</div>
+                            <div class="dropdown-item" onclick="insertWordTemplate('phrasalVerbs')">🧩 10 cụm: Phrasal Verbs TOEIC</div>
+                            <div class="dropdown-item" onclick="insertWordTemplate('businessCollocations')">🔗 10 cụm: Collocations Công sở</div>
                         </div>
                     </div>
 
@@ -426,14 +472,14 @@
                 <button id="setTabStudy" class="tab-pill active" onclick="switchSetTab('study')">
                     ✍️ Luyện gõ bảng
                 </button>
-                <button id="setTabPhraseAI" class="tab-pill tab-pill-ai" onclick="switchSetTab('phraseAI')">
-                    🧠 Luyện cụm & Viết câu <span class="nav-badge badge-ai-spark">AI</span>
+                <button id="setTabPhraseAI" class="tab-pill tab-pill-ai" onclick="switchSetTab('phraseAI')" style="display: none;">
+                    🧠 Luyện cụm &amp; Viết câu <span class="nav-badge badge-ai-spark">AI</span>
                 </button>
                 <button id="setTabManage" class="tab-pill" onclick="switchSetTab('manage')">
-                    ➕ Thêm & Quản lý từ
+                    ➕ Thêm &amp; Quản lý từ
                 </button>
                 <button id="setTabList" class="tab-pill" onclick="switchSetTab('list')">
-                    📋 Danh sách từ (<span id="setListWordCount">0</span>)
+                    <span id="setListTabLabel">📋 Danh sách từ</span> (<span id="setListWordCount">0</span>)
                 </button>
             </div>
 
@@ -1052,6 +1098,13 @@
                     <label>Thư mục:</label>
                     <select id="editSetFolderSelect" class="form-select"></select>
                 </div>
+                <div class="form-group">
+                    <label>Loại nội dung:</label>
+                    <select id="editSetTypeSelect" class="form-select">
+                        <option value="vocab">📚 Học phần Từ vựng</option>
+                        <option value="phrase">🧩 Bộ Cụm từ (Collocations)</option>
+                    </select>
+                </div>
             </div>
             <div class="modal-footer">
                 <button class="btn btn-ghost" onclick="closeEditSetModal()">Hủy</button>
@@ -1291,6 +1344,6 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.12.1"></script>
+    <script src="script.js?v=1.13.0"></script>
 </body>
 </html>
