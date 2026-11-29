@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.11.0">
+    <link rel="stylesheet" href="style.css?v=1.12.0">
 </head>
 <body>
     <!-- ========================================== -->
@@ -53,6 +53,10 @@
                 <button class="icon-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Chuyển đổi giao diện Sáng / Tối">
                     <span class="theme-icon-dark">🌙</span>
                     <span class="theme-icon-light" style="display: none;">☀️</span>
+                </button>
+                <button class="btn btn-ai-header btn-sm" id="aiSettingsHeaderBtn" onclick="openAiSettingsModal()" title="Cài đặt Google Gemini AI & Kiểm tra kết nối">
+                    <span class="ai-status-dot unconfigured" id="aiHeaderStatusDot"></span>
+                    <span>🤖 AI Studio</span>
                 </button>
                 <button class="btn btn-outline btn-sm" onclick="openSampleDataModal()" title="Sao lưu hoặc khôi phục dữ liệu">
                     <span>Sao lưu / Khôi phục</span>
@@ -418,6 +422,9 @@
                 <button id="setTabStudy" class="tab-pill active" onclick="switchSetTab('study')">
                     ✍️ Luyện gõ bảng
                 </button>
+                <button id="setTabPhraseAI" class="tab-pill tab-pill-ai" onclick="switchSetTab('phraseAI')">
+                    🧠 Luyện cụm & Viết câu <span class="nav-badge badge-ai-spark">AI</span>
+                </button>
                 <button id="setTabManage" class="tab-pill" onclick="switchSetTab('manage')">
                     ➕ Thêm & Quản lý từ
                 </button>
@@ -678,6 +685,47 @@
                         <tbody id="wordListBody"></tbody>
                     </table>
                 </div>
+            </div>
+
+            <!-- SET TAB 4: LUYỆN CỤM TỪ & VIẾT CÂU VỚI AI -->
+            <div id="setPhraseAISection" class="set-section-panel" style="display: none;">
+                <!-- Dynamic AI Status & Filter Banner -->
+                <div id="phraseAiBanner" class="phrase-ai-banner"></div>
+
+                <!-- 4-Stage Learning Pipeline Navigation -->
+                <div class="phrase-stage-tabs" role="tablist" aria-label="4 phần luyện cụm từ và viết câu">
+                    <button id="phraseStageBtnPart1" class="phrase-stage-tab active" onclick="switchPhraseStage('part1')">
+                        <span class="stage-step-badge">Phần 1</span>
+                        <div class="stage-tab-text">
+                            <strong>Phản xạ cụm từ</strong>
+                            <small>Offline • Điền khuyết nhanh</small>
+                        </div>
+                    </button>
+                    <button id="phraseStageBtnPart2" class="phrase-stage-tab" onclick="switchPhraseStage('part2')">
+                        <span class="stage-step-badge badge-stage-ai">Phần 2</span>
+                        <div class="stage-tab-text">
+                            <strong>Điền vào ngữ cảnh</strong>
+                            <small>AI sinh câu • AI chấm thì</small>
+                        </div>
+                    </button>
+                    <button id="phraseStageBtnPart3" class="phrase-stage-tab" onclick="switchPhraseStage('part3')">
+                        <span class="stage-step-badge badge-stage-ai">Phần 3</span>
+                        <div class="stage-tab-text">
+                            <strong>Dịch & Viết câu đầy đủ</strong>
+                            <small>AI sinh câu Việt • AI sửa lỗi</small>
+                        </div>
+                    </button>
+                    <button id="phraseStageBtnPart4" class="phrase-stage-tab" onclick="switchPhraseStage('part4')">
+                        <span class="stage-step-badge badge-stage-pro">Phần 4</span>
+                        <div class="stage-tab-text">
+                            <strong>Tự đặt câu sáng tạo</strong>
+                            <small>Tự viết • AI chấm chuẩn TOEIC</small>
+                        </div>
+                    </button>
+                </div>
+
+                <!-- Dynamic Stage Workspace (Ready for Phase 2 & 3 interactive engines) -->
+                <div id="phraseAiWorkspace" class="phrase-ai-workspace"></div>
             </div>
         </section>
 
@@ -1142,11 +1190,78 @@
         </div>
     </div>
 
+    <!-- Modal Cài Đặt Google Gemini AI -->
+    <div id="aiSettingsModal" class="modal-overlay" style="display: none;" onclick="handleAiModalBackdropClick(event)">
+        <div class="modal-card modal-md">
+            <div class="modal-header">
+                <div>
+                    <h3 class="modal-title">🤖 Cài đặt Google Gemini AI</h3>
+                    <p class="modal-subtitle">Kết nối AI để sinh bài tập ngữ cảnh và chấm lỗi viết câu chi tiết</p>
+                </div>
+                <button class="modal-close-btn" onclick="closeAiSettingsModal()">✕</button>
+            </div>
+            <div class="modal-body">
+                <!-- Quick Guide -->
+                <div class="ai-guide-card">
+                    <div class="ai-guide-header">
+                        <span>📖 Cách lấy API Key miễn phí (30 giây)</span>
+                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="ai-studio-link">
+                            Mở Google AI Studio ↗
+                        </a>
+                    </div>
+                    <ol class="ai-guide-steps">
+                        <li>Đăng nhập Google tại <strong>Google AI Studio</strong> &rarr; chọn <strong>Create API key</strong>.</li>
+                        <li>Sao chép khóa (dạng <code>AIza...</code>) và dán vào ô bên dưới.</li>
+                        <li>Bấm <strong>⚡ Test kết nối</strong> để xác nhận hoạt động trước khi lưu.</li>
+                    </ol>
+                </div>
+
+                <!-- API Key Input -->
+                <div class="form-group" style="margin-top: 16px;">
+                    <div class="flex-between" style="margin-bottom: 6px;">
+                        <label for="geminiApiKeyInput" style="font-weight: 600;">Gemini API Key <span class="required">*</span></label>
+                        <span id="aiModalKeyBadge" class="badge badge-info" style="font-size: 11px;">Chưa có Key</span>
+                    </div>
+                    <div class="api-key-input-wrap">
+                        <input type="password" id="geminiApiKeyInput" class="form-input" placeholder="Dán Gemini API Key của bạn vào đây (AIza...)" autocomplete="off" spellcheck="false">
+                        <button type="button" class="btn-toggle-key-vis" id="btnToggleKeyVis" onclick="toggleGeminiKeyVisibility()" title="Hiện / Ẩn API Key">👁️</button>
+                    </div>
+                    <small class="ai-security-note">🔒 Bảo mật: API Key chỉ được lưu cục bộ trong trình duyệt này (<code>localStorage</code>), không đồng bộ công khai hay gửi qua bên thứ ba.</small>
+                </div>
+
+                <!-- Model Selection -->
+                <div class="form-group" style="margin-top: 14px;">
+                    <label for="geminiModelSelect" style="font-weight: 600; margin-bottom: 6px;">Mô hình AI sử dụng (Model)</label>
+                    <select id="geminiModelSelect" class="form-select">
+                        <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Khuyên dùng • Cân bằng tốc độ &amp; chất lượng)</option>
+                        <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Siêu tốc • Tối ưu hạn mức miễn phí)</option>
+                        <option value="gemini-4-argon">Gemini 4 Argon (Chuyên sâu • Phân tích học thuật kỹ lưỡng)</option>
+                    </select>
+                </div>
+
+                <!-- Connection Test Feedback -->
+                <div id="aiTestResultBox" class="ai-test-result-box" style="display: none;"></div>
+            </div>
+            <div class="modal-footer ai-modal-footer">
+                <button type="button" class="btn btn-ghost btn-sm text-danger" id="btnClearAiKey" onclick="handleClearAiKey()" title="Xóa API Key đã lưu khỏi trình duyệt">
+                    🗑️ Xóa Key
+                </button>
+                <div class="ai-footer-right">
+                    <button type="button" class="btn btn-secondary" id="btnTestAiConnection" onclick="testGeminiConnection()">
+                        ⚡ Test kết nối
+                    </button>
+                    <button type="button" class="btn btn-ghost" onclick="closeAiSettingsModal()">Hủy</button>
+                    <button type="button" class="btn btn-primary" onclick="handleSaveAiSettings()">💾 Lưu cài đặt</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Firebase App, Auth, Firestore SDKs (Compat v10.12.2) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.11.0"></script>
+    <script src="script.js?v=1.12.0"></script>
 </body>
 </html>

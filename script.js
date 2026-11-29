@@ -546,7 +546,9 @@ let currentView = 'library'; // 'library', 'detail', 'test'
 let currentLibraryTab = 'sets'; // 'sets', 'folders'
 let currentOpenedFolder = null; // null if browsing all folders, or string folderName when inside a folder
 let currentSetIndex = 0;
-let currentSetTab = 'study'; // 'study', 'manage', 'list'
+let currentSetTab = 'study'; // 'study', 'phraseAI', 'manage', 'list'
+let currentPhraseStage = 'part1'; // 'part1', 'part2', 'part3', 'part4'
+let currentPhraseFilter = 'all'; // 'all', 'starred'
 let isAutoSpeakEnabled = true;
 let currentStudyFilter = 'all'; // 'all', 'starred'
 let currentListFilterStarred = false; // boolean for list tab
@@ -648,6 +650,8 @@ function saveNavState() {
             currentOpenedFolder,
             currentSetIndex,
             currentSetTab,
+            currentPhraseStage,
+            currentPhraseFilter,
             isAutoSpeakEnabled
         };
         localStorage.setItem('toeicNavState', JSON.stringify(state));
@@ -1924,6 +1928,10 @@ function renderSetDetail() {
 
     if (currentSetTab === 'study') {
         renderStudyTable();
+    } else if (currentSetTab === 'phraseAI') {
+        if (typeof renderPhraseAISection === 'function') {
+            renderPhraseAISection();
+        }
     } else if (currentSetTab === 'manage') {
         if (isHub) {
             switchSetTab('study');
@@ -1939,10 +1947,14 @@ window.switchSetTab = function(tabName) {
     if (typeof clearRowSelection === 'function') clearRowSelection(false);
     currentSetTab = tabName;
     document.getElementById('setTabStudy').classList.toggle('active', tabName === 'study');
+    const phraseTabBtn = document.getElementById('setTabPhraseAI');
+    if (phraseTabBtn) phraseTabBtn.classList.toggle('active', tabName === 'phraseAI');
     document.getElementById('setTabManage').classList.toggle('active', tabName === 'manage');
     document.getElementById('setTabList').classList.toggle('active', tabName === 'list');
 
     document.getElementById('setStudySection').style.display = tabName === 'study' ? 'block' : 'none';
+    const phraseSection = document.getElementById('setPhraseAISection');
+    if (phraseSection) phraseSection.style.display = tabName === 'phraseAI' ? 'block' : 'none';
     document.getElementById('setManageSection').style.display = tabName === 'manage' ? 'block' : 'none';
     document.getElementById('setListSection').style.display = tabName === 'list' ? 'block' : 'none';
 
@@ -3024,11 +3036,19 @@ document.addEventListener('keydown', (e) => {
         }
     }
 
-    // 3. Escape clears row selection
-    if (e.key === 'Escape' && selectedStudyIndices.size > 0) {
-        e.preventDefault();
-        clearRowSelection();
-        return;
+    // 3. Escape closes AI settings modal or clears row selection
+    if (e.key === 'Escape') {
+        const aiModal = document.getElementById('aiSettingsModal');
+        if (aiModal && aiModal.style.display !== 'none' && typeof closeAiSettingsModal === 'function') {
+            e.preventDefault();
+            closeAiSettingsModal();
+            return;
+        }
+        if (selectedStudyIndices.size > 0) {
+            e.preventDefault();
+            clearRowSelection();
+            return;
+        }
     }
 });
 
@@ -4374,11 +4394,692 @@ function escapeJsString(str) {
 }
 
 // ==========================================================================
+// 8B. GEMINI AI ENGINE & PHRASE WRITING SHELL (PHASE 1)
+// ==========================================================================
+
+const GEMINI_API_KEY_STORAGE = 'vocabmaster_gemini_api_key';
+const GEMINI_MODEL_STORAGE = 'vocabmaster_gemini_model';
+const GEMINI_DEFAULT_MODEL = 'gemini-4-hydrogen';
+const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1/interactions';
+
+const GEMINI_MODEL_LABELS = {
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+    'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+    'gemini-4-argon': 'Gemini 4 Argon'
+};
+
+function normalizeGeminiModel(model) {
+    if (model && GEMINI_MODEL_LABELS[model]) {
+        return model;
+    }
+    return GEMINI_DEFAULT_MODEL;
+}
+
+window.getGeminiSettings = function() {
+    const apiKey = (localStorage.getItem(GEMINI_API_KEY_STORAGE) || '').trim();
+    const model = normalizeGeminiModel(localStorage.getItem(GEMINI_MODEL_STORAGE));
+    return {
+        apiKey,
+        model,
+        modelLabel: GEMINI_MODEL_LABELS[model] || model,
+        hasKey: apiKey.length > 0
+    };
+};
+
+function saveGeminiSettings(apiKey, model) {
+    const cleanKey = (apiKey || '').trim();
+    const cleanModel = normalizeGeminiModel(model);
+    if (cleanKey) {
+        localStorage.setItem(GEMINI_API_KEY_STORAGE, cleanKey);
+    } else {
+        localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    }
+    localStorage.setItem(GEMINI_MODEL_STORAGE, cleanModel);
+    updateAiStatusUI();
+}
+
+function clearGeminiSettings() {
+    localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    updateAiStatusUI();
+}
+
+function updateAiStatusUI(overrideState = null) {
+    const { hasKey, modelLabel } = getGeminiSettings();
+    const dotEl = document.getElementById('aiHeaderStatusDot');
+    const btnEl = document.getElementById('aiSettingsHeaderBtn');
+    const modalBadgeEl = document.getElementById('aiModalKeyBadge');
+
+    if (dotEl) {
+        dotEl.classList.remove('connected', 'unconfigured', 'testing');
+        if (overrideState === 'testing') {
+            dotEl.classList.add('testing');
+        } else {
+            dotEl.classList.add(hasKey ? 'connected' : 'unconfigured');
+        }
+    }
+
+    if (btnEl) {
+        btnEl.title = hasKey
+            ? `AI Studio đang kết nối (${modelLabel}) • Bấm để cấu hình`
+            : 'Chưa cài đặt Gemini API Key • Bấm để thiết lập';
+    }
+
+    if (modalBadgeEl) {
+        modalBadgeEl.textContent = hasKey ? `Đã lưu (${modelLabel})` : 'Chưa có Key';
+        modalBadgeEl.className = hasKey ? 'badge badge-success' : 'badge badge-info';
+    }
+
+    if (currentView === 'detail' && currentSetTab === 'phraseAI' && typeof renderPhraseAIBanner === 'function') {
+        renderPhraseAIBanner();
+    }
+}
+
+/**
+ * Extracts trailing text output from a Gemini Interactions API response,
+ * matching the official @google/genai SDK step traversal behavior.
+ */
+function extractInteractionOutputText(interactionResponse) {
+    if (!interactionResponse || typeof interactionResponse !== 'object') {
+        return '';
+    }
+    if (typeof interactionResponse.output_text === 'string' && interactionResponse.output_text) {
+        return interactionResponse.output_text;
+    }
+
+    const steps = Array.isArray(interactionResponse.steps) ? interactionResponse.steps : [];
+    const textParts = [];
+    let collecting = false;
+
+    outer: for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (!step) continue;
+        if (step.type === 'user_input') {
+            break;
+        }
+        if (step.type === 'thought') {
+            continue;
+        }
+        if (step.type !== 'model_output') {
+            if (collecting) break;
+            continue;
+        }
+        const content = Array.isArray(step.content) ? step.content : [];
+        for (let j = content.length - 1; j >= 0; j--) {
+            const item = content[j];
+            if (item && item.type === 'text') {
+                collecting = true;
+                textParts.push(item.text || '');
+            } else if (collecting) {
+                break outer;
+            }
+        }
+    }
+
+    if (textParts.length > 0) {
+        return textParts.reverse().join('');
+    }
+
+    // Legacy fallback shape if outputs array is ever present
+    if (Array.isArray(interactionResponse.outputs)) {
+        const outParts = interactionResponse.outputs
+            .filter(item => item && item.type === 'text' && item.text)
+            .map(item => item.text);
+        if (outParts.length > 0) {
+            return outParts.join('');
+        }
+    }
+
+    return '';
+}
+
+function formatGeminiErrorMessage(status, errorPayload, rawError) {
+    if (rawError && rawError.name === 'AbortError') {
+        return 'Quá thời gian chờ phản hồi từ Gemini AI. Vui lòng kiểm tra mạng và thử lại.';
+    }
+
+    const apiMsg = errorPayload?.error?.message || errorPayload?.message || '';
+    if (status === 400) {
+        if (apiMsg.toLowerCase().includes('api key')) {
+            return 'API Key không hợp lệ. Vui lòng kiểm tra lại chuỗi khóa lấy từ Google AI Studio.';
+        }
+        return `Yêu cầu không hợp lệ (400): ${apiMsg || 'Kiểm tra lại cấu hình Model.'}`;
+    }
+    if (status === 401 || status === 403) {
+        return 'API Key bị từ chối quyền truy cập (401/403). Key có thể đã bị thu hồi, sai hoặc bị giới hạn tên miền trên Google Cloud.';
+    }
+    if (status === 404) {
+        return `Không tìm thấy mô hình AI hoặc endpoint (404). ${apiMsg || 'Hãy thử chuyển sang Gemini 4 Hydrogen.'}`;
+    }
+    if (status === 429) {
+        return 'Đã vượt quá giới hạn lượt gọi / quota miễn phí (429). Vui lòng đợi khoảng 30 giây hoặc đổi sang Gemini 3.5 Flash-Lite.';
+    }
+    if (status >= 500) {
+        return `Máy chủ Google Gemini đang quá tải (${status}). Vui lòng thử lại sau ít phút.`;
+    }
+    if (!status && rawError) {
+        return 'Không thể kết nối tới máy chủ Google Gemini. Vui lòng kiểm tra kết nối Internet hoặc trình chặn quảng cáo.';
+    }
+    return apiMsg || `Lỗi kết nối AI (HTTP ${status || 'Unknown'}).`;
+}
+
+/**
+ * Core browser client for Google Gemini Interactions API (v1).
+ */
+async function callGeminiInteraction(options = {}) {
+    const {
+        input,
+        systemInstruction = '',
+        responseSchema = null,
+        model = null,
+        thinkingLevel = null,
+        maxOutputTokens = null,
+        apiKeyOverride = null,
+        timeoutMs = 25000
+    } = options;
+
+    const settings = getGeminiSettings();
+    const apiKey = (apiKeyOverride !== null ? apiKeyOverride : settings.apiKey).trim();
+    const selectedModel = normalizeGeminiModel(model || settings.model);
+
+    if (!apiKey) {
+        throw new Error('Chưa cấu hình Gemini API Key. Hãy mở Cài đặt AI Studio để nhập khóa.');
+    }
+    if (!input) {
+        throw new Error('Thiếu nội dung đầu vào gửi tới AI.');
+    }
+
+    const payload = {
+        model: selectedModel,
+        input: input,
+        store: false
+    };
+
+    if (systemInstruction) {
+        payload.system_instruction = systemInstruction;
+    }
+
+    if (responseSchema) {
+        payload.response_format = {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: responseSchema
+        };
+    }
+
+    const generationConfig = {};
+    if (thinkingLevel) {
+        generationConfig.thinking_level = thinkingLevel;
+    }
+    if (typeof maxOutputTokens === 'number' && maxOutputTokens > 0) {
+        generationConfig.max_output_tokens = maxOutputTokens;
+    }
+    if (Object.keys(generationConfig).length > 0) {
+        payload.generation_config = generationConfig;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startTime = Date.now();
+
+    try {
+        const response = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+
+        const latencyMs = Date.now() - startTime;
+        let data = null;
+        try {
+            data = await response.json();
+        } catch (parseErr) {
+            data = null;
+        }
+
+        if (!response.ok) {
+            throw new Error(formatGeminiErrorMessage(response.status, data, null));
+        }
+
+        const text = extractInteractionOutputText(data);
+        let parsedJson = null;
+        if (responseSchema && text) {
+            try {
+                parsedJson = JSON.parse(text);
+            } catch (jsonErr) {
+                parsedJson = null;
+            }
+        }
+
+        return {
+            text,
+            parsedJson,
+            raw: data,
+            latencyMs,
+            model: selectedModel
+        };
+    } catch (err) {
+        if (err && (err.name === 'AbortError' || err instanceof TypeError)) {
+            throw new Error(formatGeminiErrorMessage(null, null, err));
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+window.callGeminiInteraction = callGeminiInteraction;
+window.extractInteractionOutputText = extractInteractionOutputText;
+
+// --- AI SETTINGS MODAL HANDLERS ---
+
+function showAiTestResult(type, htmlContent) {
+    const box = document.getElementById('aiTestResultBox');
+    if (!box) return;
+    box.style.display = 'block';
+    box.className = `ai-test-result-box ${type}`;
+    box.innerHTML = htmlContent;
+}
+
+window.openAiSettingsModal = function() {
+    const { apiKey, model, hasKey } = getGeminiSettings();
+    const keyInput = document.getElementById('geminiApiKeyInput');
+    const modelSelect = document.getElementById('geminiModelSelect');
+    const resultBox = document.getElementById('aiTestResultBox');
+    const clearBtn = document.getElementById('btnClearAiKey');
+    const visBtn = document.getElementById('btnToggleKeyVis');
+
+    if (keyInput) {
+        keyInput.value = apiKey;
+        keyInput.type = 'password';
+    }
+    if (visBtn) visBtn.textContent = '👁️';
+    if (modelSelect) modelSelect.value = model;
+    if (resultBox) {
+        resultBox.style.display = 'none';
+        resultBox.innerHTML = '';
+    }
+    if (clearBtn) clearBtn.style.visibility = hasKey ? 'visible' : 'hidden';
+
+    updateAiStatusUI();
+    const modal = document.getElementById('aiSettingsModal');
+    if (modal) modal.style.display = 'flex';
+    if (keyInput) setTimeout(() => keyInput.focus(), 50);
+};
+
+window.closeAiSettingsModal = function() {
+    const modal = document.getElementById('aiSettingsModal');
+    if (modal) modal.style.display = 'none';
+};
+
+window.handleAiModalBackdropClick = function(event) {
+    if (event && event.target && event.target.id === 'aiSettingsModal') {
+        closeAiSettingsModal();
+    }
+};
+
+window.toggleGeminiKeyVisibility = function() {
+    const keyInput = document.getElementById('geminiApiKeyInput');
+    const visBtn = document.getElementById('btnToggleKeyVis');
+    if (!keyInput) return;
+    const isHidden = keyInput.type === 'password';
+    keyInput.type = isHidden ? 'text' : 'password';
+    if (visBtn) visBtn.textContent = isHidden ? '🙈' : '👁️';
+};
+
+window.handleSaveAiSettings = function() {
+    const keyInput = document.getElementById('geminiApiKeyInput');
+    const modelSelect = document.getElementById('geminiModelSelect');
+    const apiKey = keyInput ? keyInput.value.trim() : '';
+    const model = modelSelect ? modelSelect.value : GEMINI_DEFAULT_MODEL;
+
+    if (!apiKey) {
+        showAiTestResult('error', '⚠️ Vui lòng nhập Gemini API Key trước khi lưu (hoặc bấm <strong>🗑️ Xóa Key</strong> nếu muốn gỡ bỏ).');
+        if (keyInput) keyInput.focus();
+        return;
+    }
+
+    if (apiKey.length < 20) {
+        showAiTestResult('error', '⚠️ API Key có vẻ quá ngắn. Hãy kiểm tra lại chuỗi khóa bạn vừa sao chép từ Google AI Studio.');
+        if (keyInput) keyInput.focus();
+        return;
+    }
+
+    saveGeminiSettings(apiKey, model);
+    closeAiSettingsModal();
+    showToast(`✅ Đã lưu cài đặt AI (${GEMINI_MODEL_LABELS[normalizeGeminiModel(model)]})`);
+};
+
+window.handleClearAiKey = function() {
+    if (!getGeminiSettings().hasKey && !(document.getElementById('geminiApiKeyInput')?.value.trim())) {
+        return;
+    }
+    clearGeminiSettings();
+    const keyInput = document.getElementById('geminiApiKeyInput');
+    const clearBtn = document.getElementById('btnClearAiKey');
+    const resultBox = document.getElementById('aiTestResultBox');
+    if (keyInput) keyInput.value = '';
+    if (clearBtn) clearBtn.style.visibility = 'hidden';
+    if (resultBox) {
+        showAiTestResult('loading', '🗑️ Đã gỡ API Key khỏi trình duyệt. Bạn có thể dán Key mới bất cứ lúc nào.');
+    }
+    showToast('🗑️ Đã xóa Gemini API Key khỏi trình duyệt.');
+};
+
+window.testGeminiConnection = async function() {
+    const keyInput = document.getElementById('geminiApiKeyInput');
+    const modelSelect = document.getElementById('geminiModelSelect');
+    const testBtn = document.getElementById('btnTestAiConnection');
+
+    const candidateKey = (keyInput ? keyInput.value.trim() : '') || getGeminiSettings().apiKey;
+    const candidateModel = modelSelect ? modelSelect.value : GEMINI_DEFAULT_MODEL;
+    const modelLabel = GEMINI_MODEL_LABELS[normalizeGeminiModel(candidateModel)] || candidateModel;
+
+    if (!candidateKey) {
+        showAiTestResult('error', '⚠️ Vui lòng dán Gemini API Key vào ô phía trên trước khi kiểm tra kết nối.');
+        if (keyInput) keyInput.focus();
+        return;
+    }
+
+    if (testBtn) {
+        testBtn.disabled = true;
+        testBtn.textContent = '⏳ Đang kiểm tra...';
+    }
+    updateAiStatusUI('testing');
+    showAiTestResult('loading', `⏳ Đang kết nối tới <strong>${escapeHtml(modelLabel)}</strong> qua Gemini Interactions API...`);
+
+    try {
+        const res = await callGeminiInteraction({
+            apiKeyOverride: candidateKey,
+            model: candidateModel,
+            input: 'Reply strictly with the word OK.',
+            thinkingLevel: 'minimal',
+            maxOutputTokens: 24,
+            timeoutMs: 15000
+        });
+
+        const preview = res.text ? res.text.trim().slice(0, 40) : 'OK';
+        showAiTestResult(
+            'success',
+            `✅ <strong>Kết nối thành công!</strong> • Model: <code>${escapeHtml(res.model)}</code> • Phản hồi: <code>${escapeHtml(preview)}</code> (${res.latencyMs}ms).<br><span style="opacity:0.9;">Hãy bấm <strong>💾 Lưu cài đặt</strong> để áp dụng ngay.</span>`
+        );
+    } catch (err) {
+        showAiTestResult('error', `❌ <strong>Kết nối thất bại:</strong> ${escapeHtml(err.message || 'Lỗi không xác định')}`);
+    } finally {
+        if (testBtn) {
+            testBtn.disabled = false;
+            testBtn.textContent = '⚡ Test kết nối';
+        }
+        updateAiStatusUI();
+    }
+};
+
+// --- PHRASE & SENTENCE WRITING MODE UI SHELL ---
+
+function getNormalizedWordPair(word) {
+    if (!word) return { eng: '', vie: '', type: '', starred: false };
+    const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+    const rawEng = (word.eng || '').trim();
+    const rawVie = (word.vie || '').trim();
+    const isFlipped = viRegex.test(rawEng) && !viRegex.test(rawVie);
+    return {
+        eng: isFlipped ? rawVie : rawEng,
+        vie: isFlipped ? rawEng : rawVie,
+        type: (word.type || '').trim(),
+        starred: !!word.starred
+    };
+}
+
+function getFilteredPhraseItems() {
+    const set = getCurrentSet();
+    if (!set || !Array.isArray(set.words)) return [];
+    const normalized = set.words.map((w, idx) => ({
+        wordIndex: idx,
+        ...getNormalizedWordPair(w)
+    })).filter(item => item.eng || item.vie);
+
+    if (currentPhraseFilter === 'starred') {
+        return normalized.filter(item => item.starred);
+    }
+    return normalized;
+}
+
+window.switchPhraseStage = function(stageName) {
+    const validStages = ['part1', 'part2', 'part3', 'part4'];
+    currentPhraseStage = validStages.includes(stageName) ? stageName : 'part1';
+
+    validStages.forEach(st => {
+        const cap = st.charAt(0).toUpperCase() + st.slice(1);
+        const btn = document.getElementById(`phraseStageBtn${cap}`);
+        if (btn) btn.classList.toggle('active', currentPhraseStage === st);
+    });
+
+    renderPhraseAIWorkspace();
+    saveNavState();
+};
+
+window.setPhraseFilter = function(filter) {
+    currentPhraseFilter = filter === 'starred' ? 'starred' : 'all';
+    renderPhraseAISection();
+    saveNavState();
+};
+
+function renderPhraseAIBanner() {
+    const bannerEl = document.getElementById('phraseAiBanner');
+    if (!bannerEl) return;
+
+    const set = getCurrentSet();
+    const words = set && Array.isArray(set.words) ? set.words : [];
+    const allCount = words.length;
+    const starredCount = words.filter(w => w.starred).length;
+    const { hasKey, modelLabel } = getGeminiSettings();
+
+    const filterControls = `
+        <div class="study-filter-group" title="Chọn nguồn cụm từ luyện tập">
+            <button class="filter-chip ${currentPhraseFilter === 'all' ? 'active' : ''}" onclick="setPhraseFilter('all')">
+                <span>Tất cả</span>
+                <span class="chip-count">${allCount}</span>
+            </button>
+            <button class="filter-chip ${currentPhraseFilter === 'starred' ? 'active' : ''}" onclick="setPhraseFilter('starred')" title="Chỉ luyện các từ đánh dấu ⭐">
+                <span>⭐ Cần ôn</span>
+                <span class="chip-count">${starredCount}</span>
+            </button>
+        </div>
+    `;
+
+    if (hasKey) {
+        bannerEl.className = 'phrase-ai-banner ready-banner';
+        bannerEl.innerHTML = `
+            <div class="phrase-banner-left">
+                <div class="phrase-banner-icon">✨</div>
+                <div>
+                    <div class="phrase-banner-title">AI Studio đã sẵn sàng (${escapeHtml(modelLabel)})</div>
+                    <div class="phrase-banner-sub">Kết nối trực tiếp Gemini API để sinh câu ngữ cảnh &amp; chấm ngữ pháp tức thì.</div>
+                </div>
+            </div>
+            <div class="phrase-banner-actions">
+                ${filterControls}
+                <button class="btn btn-outline btn-sm" onclick="openAiSettingsModal()">⚙️ Đổi cấu hình AI</button>
+            </div>
+        `;
+    } else {
+        bannerEl.className = 'phrase-ai-banner warning-banner';
+        bannerEl.innerHTML = `
+            <div class="phrase-banner-left">
+                <div class="phrase-banner-icon">🔑</div>
+                <div>
+                    <div class="phrase-banner-title">Chưa cấu hình Gemini API Key</div>
+                    <div class="phrase-banner-sub">Thêm khóa miễn phí để AI sinh bài tập cho <strong>Phần 2, 3</strong> và chấm câu ở <strong>Phần 2, 3, 4</strong>. (Phần 1 vẫn chạy offline bình thường).</div>
+                </div>
+            </div>
+            <div class="phrase-banner-actions">
+                ${filterControls}
+                <button class="btn btn-primary btn-sm" onclick="openAiSettingsModal()">🔑 Nhập API Key ngay</button>
+            </div>
+        `;
+    }
+}
+
+function renderPhraseAIWorkspace() {
+    const workspace = document.getElementById('phraseAiWorkspace');
+    if (!workspace) return;
+
+    const items = getFilteredPhraseItems();
+    const { hasKey, modelLabel } = getGeminiSettings();
+    const sampleItem = items[0] || { eng: 'get promoted', vie: 'được thăng chức', type: 'v' };
+
+    const stageSpecs = {
+        part1: {
+            title: 'Phần 1: Luyện Phản Xạ Cụm Từ (Collocation Reflex)',
+            phaseBadge: 'Sẵn sàng kích hoạt ở Giai đoạn 2 • Offline 100%',
+            desc: 'Tập trung ghi nhớ nhanh các cặp từ / cụm từ bạn đã nhập vào học phần. Hệ thống hiển thị gợi ý từ đầu + nghĩa tiếng Việt để bạn gõ phần còn thiếu hoặc cả cụm siêu tốc.',
+            promptLabel: 'Mô phỏng bài tập (dùng cụm từ trong học phần của bạn):',
+            promptHtml: `Gõ cụm từ cho nghĩa: <strong>"${escapeHtml(sampleItem.vie || 'tuân thủ')}"</strong> &rarr; Gợi ý: <code>${escapeHtml(sampleItem.eng.split(/\s+/)[0] || 'get')} ______</code>`,
+            nextPhaseNote: 'Giai đoạn 2 sẽ kích hoạt chế độ gõ phản xạ liên hoàn với bộ đếm tiến độ & đọc phát âm tự động (Tab).'
+        },
+        part2: {
+            title: 'Phần 2: Điền Cụm Từ Vào Ngữ Cảnh (Contextual Cloze Test)',
+            phaseBadge: 'Giai đoạn 3 • AI sinh câu & Lưu Cache',
+            desc: 'AI dựa vào danh sách cụm từ bạn đã nhập để tự động tạo các câu ngữ cảnh TOEIC / công sở hoàn chỉnh có chỗ trống, sau đó lưu Cache vào học phần để bạn làm lại siêu nhanh không cần tạo lại.',
+            promptLabel: 'Mô phỏng câu ngữ cảnh do AI sinh:',
+            promptHtml: `"After working hard on the project, she expects to <strong>______________</strong> next quarter." <span style="color: var(--text-muted);">(${escapeHtml(sampleItem.vie || 'được thăng chức')})</span>`,
+            nextPhaseNote: 'Giai đoạn 3 sẽ thêm nút "✨ Sinh bộ câu hỏi AI & Lưu Cache" + AI kiểm tra chia thì và giải thích.'
+        },
+        part3: {
+            title: 'Phần 3: Luyện Dịch & Viết Câu Hoàn Chỉnh (Sentence Translation)',
+            phaseBadge: 'Giai đoạn 3 • AI sinh đề Việt & Chấm lỗi',
+            desc: 'AI tạo sẵn câu tiếng Việt chứa ngữ cảnh tự nhiên kèm Tag từ khóa mục tiêu. Bạn viết câu tiếng Anh hoàn chỉnh để AI chấm điểm và chỉ ra từng lỗi ngữ pháp.',
+            promptLabel: 'Mô phỏng đề bài dịch câu do AI sinh:',
+            promptHtml: `Dịch câu sang tiếng Anh sử dụng cụm <span class="badge badge-info">${escapeHtml(sampleItem.eng)}</span>:<br><em>"Chúng tôi hy vọng bạn sẽ sớm ${escapeHtml(sampleItem.vie || 'được thăng chức')} trong năm nay."</em>`,
+            nextPhaseNote: 'Giai đoạn 3 sẽ mở khóa giao diện làm bài tuần tự, lưu lịch sử điểm & bảng nhận xét AI tức thì.'
+        },
+        part4: {
+            title: 'Phần 4: Tự Đặt Câu Sáng Tạo Theo Cụm (Free Sentence Writing)',
+            phaseBadge: 'Sẵn sàng kích hoạt ở Giai đoạn 2 • Chuẩn Đậu TOEIC',
+            desc: 'Bạn tự do nghĩ ngữ cảnh và viết một câu tiếng Anh hoàn chỉnh chứa cụm từ mục tiêu. AI đóng vai giám khảo TOEIC Writing chấm 4 tiêu chí, gạch lỗi và gợi ý câu chuẩn bản xứ.',
+            promptLabel: 'Cụm từ mục tiêu đang chọn:',
+            promptHtml: `Viết 1 câu tiếng Anh tự nhiên có sử dụng cụm: <strong style="color: #818cf8;">${escapeHtml(sampleItem.eng)}</strong> <span style="color: var(--text-muted);">(${escapeHtml(sampleItem.type || 'phrase')} — ${escapeHtml(sampleItem.vie)})</span>`,
+            nextPhaseNote: 'Giai đoạn 2 sẽ mở khóa khung soạn thảo câu + gửi chấm AI real-time với thẻ Feedback chi tiết bên phải.'
+        }
+    };
+
+    const spec = stageSpecs[currentPhraseStage] || stageSpecs.part1;
+    const isHub = currentSetIndex === 'starred_hub';
+
+    const poolChipsHtml = items.length > 0
+        ? items.slice(0, 24).map(it => `
+            <div class="phrase-pool-chip" data-phrase="${escapeHtml(it.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Bấm để nghe phát âm tiếng Anh">
+                <span>🔊</span>
+                <span class="chip-eng">${escapeHtml(it.eng)}</span>
+                <span class="chip-vie">— ${escapeHtml(it.vie)}</span>
+                ${it.starred ? '<span>⭐</span>' : ''}
+            </div>
+        `).join('') + (items.length > 24 ? `<div class="phrase-pool-chip" style="cursor:default;"><span class="chip-vie">+ ${items.length - 24} cụm từ khác...</span></div>` : '')
+        : `
+            <div style="padding: 16px; text-align: center; width: 100%; background: var(--bg-surface-elevated); border-radius: var(--radius-md); border: 1px dashed var(--border-subtle);">
+                <p style="font-size: 13.5px; color: var(--text-muted); margin-bottom: 10px;">
+                    ${currentPhraseFilter === 'starred'
+                        ? 'Học phần này chưa có cụm từ nào được đánh dấu ⭐ Cần ôn.'
+                        : 'Học phần này chưa có từ hoặc cụm từ nào.'}
+                </p>
+                ${currentPhraseFilter === 'starred'
+                    ? `<button class="btn btn-secondary btn-sm" onclick="setPhraseFilter('all')">Hiện tất cả cụm từ</button>`
+                    : (!isHub ? `<button class="btn btn-primary btn-sm" onclick="switchSetTab('manage')">➕ Thêm cụm từ vào học phần</button>` : '')}
+            </div>
+        `;
+
+    const actionFooterHtml = currentPhraseStage === 'part1'
+        ? `${!isHub ? `<button class="btn btn-outline btn-sm" onclick="switchSetTab('manage')">➕ Nhập thêm cụm từ</button>` : ''}`
+        : (hasKey
+            ? `<button class="btn btn-secondary btn-sm" onclick="openAiSettingsModal()">⚡ Đã kết nối (${escapeHtml(modelLabel)})</button>`
+            : `<button class="btn btn-primary btn-sm" onclick="openAiSettingsModal()">🔑 Cài đặt Gemini API Key để chuẩn bị cho Giai đoạn 2</button>`);
+
+    workspace.innerHTML = `
+        <div class="phrase-workspace-grid">
+            <!-- Left Column: Stage Blueprint & Active Phrases Pool -->
+            <div class="stage-overview-card">
+                <div class="stage-card-top">
+                    <h3 class="stage-card-title">${spec.title}</h3>
+                    <span class="stage-phase-pill">${spec.phaseBadge}</span>
+                </div>
+                <p style="font-size: 13.5px; color: var(--text-muted); line-height: 1.55;">${spec.desc}</p>
+
+                <div class="stage-how-box">
+                    <div class="ai-box-label">${spec.promptLabel}</div>
+                    <div class="stage-sample-prompt">${spec.promptHtml}</div>
+                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">💡 ${spec.nextPhaseNote}</p>
+                </div>
+
+                <div style="margin-top: 16px;">
+                    <div class="flex-between">
+                        <strong style="font-size: 13px; color: var(--text-main);">📚 Cụm từ sẵn sàng từ học phần (${items.length})</strong>
+                        ${actionFooterHtml}
+                    </div>
+                    <div class="phrase-pool-list">
+                        ${poolChipsHtml}
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: Dau TOEIC Inspired AI Feedback Card Preview -->
+            <div class="ai-feedback-preview-card">
+                <div class="ai-feedback-header">
+                    <div>
+                        <strong style="font-size: 14px; color: var(--text-main);">📋 Mẫu thẻ AI Nhận xét (Phần 2, 3, 4)</strong>
+                        <div style="font-size: 11.5px; color: var(--text-muted);">Hiển thị tự động sau mỗi lần bạn nộp câu</div>
+                    </div>
+                    <span class="ai-score-badge">4.5 / 5 ⭐ • Đạt</span>
+                </div>
+
+                <div class="ai-diff-box">
+                    <div class="ai-box-label">🔍 So sánh &amp; Sửa lỗi (Diff Highlight)</div>
+                    <div>
+                        He <span class="diff-removed">was get promoted</span> <span class="diff-added">got promoted</span> to <span class="diff-added">the</span> manager position last week.
+                    </div>
+                </div>
+
+                <div class="ai-native-box">
+                    <div class="ai-box-label">💡 Câu chuẩn bản xứ (Native / TOEIC Rephrase)</div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                        <strong style="color: var(--text-main);">"He was promoted to department manager last week."</strong>
+                        <button type="button" class="btn btn-ghost btn-sm" onclick="speakWord('He was promoted to department manager last week.', 'en-US')" title="Nghe phát âm mẫu">🔊</button>
+                    </div>
+                </div>
+
+                <div class="ai-explain-box">
+                    <div class="ai-box-label">📖 Giải thích ngữ pháp (Tiếng Việt)</div>
+                    <div style="color: var(--text-muted);">
+                        1. Cấu trúc <code>get promoted</code> đã mang nghĩa bị động (được thăng chức), không dùng thừa trợ động từ <code>was</code> trước <code>get</code>.<br>
+                        2. Cụm <code>the manager position</code> hoặc viết gọn <code>department manager</code> sẽ tự nhiên hơn trong văn phong công sở.
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+window.renderPhraseAISection = function() {
+    renderPhraseAIBanner();
+
+    ['part1', 'part2', 'part3', 'part4'].forEach(st => {
+        const cap = st.charAt(0).toUpperCase() + st.slice(1);
+        const btn = document.getElementById(`phraseStageBtn${cap}`);
+        if (btn) btn.classList.toggle('active', currentPhraseStage === st);
+    });
+
+    renderPhraseAIWorkspace();
+};
+
+// ==========================================================================
 // 9. APP RESTORATION & INITIAL LAUNCH
 // ==========================================================================
 
 function restoreNavState() {
     initTheme();
+    updateAiStatusUI();
 
     let navState = null;
     try {
@@ -4404,6 +5105,14 @@ function restoreNavState() {
         }
     }
 
+    // 1b. Restore Phrase AI stage & filter
+    if (navState.currentPhraseStage && ['part1', 'part2', 'part3', 'part4'].includes(navState.currentPhraseStage)) {
+        currentPhraseStage = navState.currentPhraseStage;
+    }
+    if (navState.currentPhraseFilter && ['all', 'starred'].includes(navState.currentPhraseFilter)) {
+        currentPhraseFilter = navState.currentPhraseFilter;
+    }
+
     // 2. Restore library sub-tab (sets or folders)
     if (navState.currentLibraryTab) {
         currentLibraryTab = navState.currentLibraryTab;
@@ -4425,7 +5134,7 @@ function restoreNavState() {
     }
 
     // 4. Restore target view
-    if (navState.currentView === 'detail' && typeof navState.currentSetIndex === 'number' && appData[navState.currentSetIndex]) {
+    if (navState.currentView === 'detail' && (navState.currentSetIndex === 'starred_hub' || (typeof navState.currentSetIndex === 'number' && appData[navState.currentSetIndex]))) {
         currentSetIndex = navState.currentSetIndex;
         currentSetTab = navState.currentSetTab || 'study';
         navigateTo('detail');
