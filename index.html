@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.13.0">
+    <link rel="stylesheet" href="style.css?v=1.13.1">
 </head>
 <body>
     <!-- ========================================== -->
@@ -129,9 +129,6 @@
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                         <span>Tạo học phần</span>
                     </button>
-                    <button class="btn btn-outline" onclick="createNewPhraseSet()">
-                        <span>🧩 Tạo bộ cụm từ</span>
-                    </button>
                     <button class="btn btn-secondary" onclick="createNewFolder()">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
                         <span>Thư mục mới</span>
@@ -182,9 +179,6 @@
                     <select id="phraseFolderFilterSelect" class="filter-select" onchange="filterPhraseSets()">
                         <option value="">Tất cả thư mục</option>
                     </select>
-                    <button class="btn btn-primary btn-sm" onclick="createNewPhraseSet()">
-                        + Tạo bộ cụm từ
-                    </button>
                 </div>
                 <div id="phrasesList" class="cards-grid"></div>
                 <div id="emptyPhrasesState" class="empty-state" style="display: none;">
@@ -252,9 +246,6 @@
                         <div class="folder-banner-actions">
                             <button class="btn btn-primary btn-sm" onclick="createNewSetInCurrentFolder()">
                                 + Tạo học phần tại đây
-                            </button>
-                            <button class="btn btn-outline btn-sm" onclick="createNewPhraseSetInCurrentFolder()">
-                                + Tạo cụm từ tại đây
                             </button>
                             <button class="btn btn-secondary btn-sm" onclick="openFolderManageModal(currentOpenedFolder)">
                                 📥 Thêm bộ có sẵn
@@ -1344,6 +1335,6 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.13.0"></script>
+    <script src="script.js?v=1.13.1"></script>
 </body>
 </html>

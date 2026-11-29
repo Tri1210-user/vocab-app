@@ -1535,7 +1535,8 @@ window.setCreateSetType = function(type) {
 };
 
 window.createNewSet = function() {
-    openCreateSetView(currentOpenedFolder || null, null, 'vocab');
+    const defaultType = currentLibraryTab === 'phrases' ? 'phrase' : 'vocab';
+    openCreateSetView(currentOpenedFolder || null, null, defaultType);
 };
 
 window.createNewPhraseSet = function() {
