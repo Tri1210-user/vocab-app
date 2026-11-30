@@ -4686,9 +4686,18 @@ const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/
 
 const GEMINI_MODEL_LABELS = {
     'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+    'gemini-3.8-flash': 'Gemini 3.8 Flash',
     'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
     'gemini-4-argon': 'Gemini 4 Argon'
 };
+
+// Automatic fallback priority when the chosen model returns 503/429/404
+const GEMINI_FALLBACK_ORDER = [
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-argon'
+];
 
 // Models that do not support 'minimal' thinking level (lowest supported is 'low')
 const GEMINI_MODELS_MIN_LOW = new Set([
@@ -4831,9 +4840,10 @@ function extractInteractionOutputText(interactionResponse) {
     return '';
 }
 
-function formatGeminiErrorMessage(status, errorPayload, rawError) {
+function formatGeminiErrorMessage(status, errorPayload, rawError, model = '') {
+    const modelLabel = model ? (GEMINI_MODEL_LABELS[model] || model) : 'Google Gemini';
     if (rawError && rawError.name === 'AbortError') {
-        return 'Quá thời gian chờ phản hồi từ Gemini AI. Vui lòng kiểm tra mạng và thử lại.';
+        return `Quá thời gian chờ phản hồi từ ${modelLabel}. Vui lòng kiểm tra mạng và thử lại.`;
     }
 
     const apiMsg = errorPayload?.error?.message || errorPayload?.message || '';
@@ -4847,13 +4857,14 @@ function formatGeminiErrorMessage(status, errorPayload, rawError) {
         return 'API Key bị từ chối quyền truy cập (401/403). Key có thể đã bị thu hồi, sai hoặc bị giới hạn tên miền trên Google Cloud.';
     }
     if (status === 404) {
-        return `Không tìm thấy mô hình AI hoặc endpoint (404). ${apiMsg || 'Hãy thử chuyển sang Gemini 4 Hydrogen.'}`;
+        return `Không tìm thấy mô hình ${modelLabel} hoặc endpoint (404). ${apiMsg || 'Hãy thử chuyển sang Gemini 3.8 Flash hoặc Gemini 3.5 Flash-Lite.'}`;
     }
     if (status === 429) {
-        return 'Đã vượt quá giới hạn lượt gọi / quota miễn phí (429). Vui lòng đợi khoảng 30 giây hoặc đổi sang Gemini 3.5 Flash-Lite.';
+        return `Đã vượt quá giới hạn lượt gọi / quota trên ${modelLabel} (429). Vui lòng đợi khoảng 30 giây hoặc đổi sang Gemini 3.5 Flash-Lite.`;
     }
     if (status >= 500) {
-        return `Máy chủ Google Gemini đang quá tải (${status}). Vui lòng thử lại sau ít phút.`;
+        const detail = apiMsg ? ` (${apiMsg})` : '';
+        return `Máy chủ Google Gemini (${modelLabel}) đang quá tải (${status})${detail}. Vui lòng thử lại hoặc chuyển sang Gemini 3.5 Flash-Lite.`;
     }
     if (!status && rawError) {
         return 'Không thể kết nối tới máy chủ Google Gemini. Vui lòng kiểm tra kết nối Internet hoặc trình chặn quảng cáo.';
@@ -4861,35 +4872,24 @@ function formatGeminiErrorMessage(status, errorPayload, rawError) {
     return apiMsg || `Lỗi kết nối AI (HTTP ${status || 'Unknown'}).`;
 }
 
-/**
- * Core browser client for Google Gemini Interactions API (v1).
- */
-async function callGeminiInteraction(options = {}) {
-    const {
-        input,
-        systemInstruction = '',
-        responseSchema = null,
-        model = null,
-        thinkingLevel = null,
-        maxOutputTokens = null,
-        apiKeyOverride = null,
-        timeoutMs = 25000
-    } = options;
+function sleepMs(ms) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-    const settings = getGeminiSettings();
-    const apiKey = (apiKeyOverride !== null ? apiKeyOverride : settings.apiKey).trim();
-    const selectedModel = normalizeGeminiModel(model || settings.model);
-
-    if (!apiKey) {
-        throw new Error('Chưa cấu hình Gemini API Key. Hãy mở Cài đặt AI Studio để nhập khóa.');
-    }
-    if (!input) {
-        throw new Error('Thiếu nội dung đầu vào gửi tới AI.');
-    }
-
+async function executeSingleGeminiAttempt({
+    apiKey,
+    model,
+    input,
+    systemInstruction,
+    responseSchema,
+    thinkingLevel,
+    maxOutputTokens,
+    timeoutMs
+}) {
     const payload = {
-        model: selectedModel,
-        input: input,
+        model,
+        input,
         store: false
     };
 
@@ -4906,7 +4906,7 @@ async function callGeminiInteraction(options = {}) {
     }
 
     const generationConfig = {};
-    const resolvedThinking = normalizeThinkingLevelForModel(selectedModel, thinkingLevel);
+    const resolvedThinking = normalizeThinkingLevelForModel(model, thinkingLevel);
     if (resolvedThinking) {
         generationConfig.thinking_level = resolvedThinking;
     }
@@ -4941,7 +4941,13 @@ async function callGeminiInteraction(options = {}) {
         }
 
         if (!response.ok) {
-            throw new Error(formatGeminiErrorMessage(response.status, data, null));
+            const err = new Error(formatGeminiErrorMessage(response.status, data, null, model));
+            err.status = response.status;
+            err.apiMsg = data?.error?.message || data?.message || '';
+            err.model = model;
+            err.isRetryable = (response.status === 408 || response.status === 429 || response.status >= 500);
+            err.isFallbackable = (response.status === 404 || response.status === 429 || response.status >= 500);
+            throw err;
         }
 
         const text = extractInteractionOutputText(data);
@@ -4959,16 +4965,129 @@ async function callGeminiInteraction(options = {}) {
             parsedJson,
             raw: data,
             latencyMs,
-            model: selectedModel
+            model
         };
     } catch (err) {
-        if (err && (err.name === 'AbortError' || err instanceof TypeError)) {
-            throw new Error(formatGeminiErrorMessage(null, null, err));
+        if (err && err.name === 'AbortError') {
+            const wrapped = new Error(formatGeminiErrorMessage(504, null, err, model));
+            wrapped.status = 504;
+            wrapped.model = model;
+            wrapped.isRetryable = true;
+            wrapped.isFallbackable = true;
+            throw wrapped;
+        }
+        if (err instanceof TypeError) {
+            const wrapped = new Error(formatGeminiErrorMessage(null, null, err, model));
+            wrapped.status = 0;
+            wrapped.model = model;
+            wrapped.isRetryable = true;
+            wrapped.isFallbackable = false;
+            throw wrapped;
         }
         throw err;
     } finally {
         clearTimeout(timer);
     }
+}
+
+/**
+ * Core browser client for Google Gemini Interactions API (v1) with transient retry + model fallback.
+ */
+async function callGeminiInteraction(options = {}) {
+    const {
+        input,
+        systemInstruction = '',
+        responseSchema = null,
+        model = null,
+        thinkingLevel = null,
+        maxOutputTokens = null,
+        apiKeyOverride = null,
+        timeoutMs = 25000,
+        maxRetries = 1,
+        retryBaseDelayMs = 800,
+        allowFallback = false,
+        onStatusUpdate = null
+    } = options;
+
+    const settings = getGeminiSettings();
+    const apiKey = (apiKeyOverride !== null ? apiKeyOverride : settings.apiKey).trim();
+    const selectedModel = normalizeGeminiModel(model || settings.model);
+
+    if (!apiKey) {
+        throw new Error('Chưa cấu hình Gemini API Key. Hãy mở Cài đặt AI Studio để nhập khóa.');
+    }
+    if (!input) {
+        throw new Error('Thiếu nội dung đầu vào gửi tới AI.');
+    }
+
+    let lastError = null;
+    const primaryAttempts = Math.max(1, 1 + Math.max(0, Number(maxRetries) || 0));
+
+    for (let attempt = 1; attempt <= primaryAttempts; attempt++) {
+        try {
+            const res = await executeSingleGeminiAttempt({
+                apiKey,
+                model: selectedModel,
+                input,
+                systemInstruction,
+                responseSchema,
+                thinkingLevel,
+                maxOutputTokens,
+                timeoutMs
+            });
+            return { ...res, fallbackFrom: null };
+        } catch (err) {
+            lastError = err;
+            if (!err || !err.isRetryable || attempt >= primaryAttempts) {
+                break;
+            }
+            const jitter = Math.floor(Math.random() * 250);
+            const waitMs = Math.max(0, retryBaseDelayMs * attempt + jitter);
+            if (typeof onStatusUpdate === 'function') {
+                onStatusUpdate({
+                    phase: 'retry',
+                    model: selectedModel,
+                    status: err.status || 0,
+                    attempt: attempt + 1
+                });
+            }
+            await sleepMs(waitMs);
+        }
+    }
+
+    if (allowFallback && lastError && lastError.isFallbackable) {
+        const fallbackCandidates = GEMINI_FALLBACK_ORDER.filter(m => m !== selectedModel);
+        for (const fbModel of fallbackCandidates) {
+            if (typeof onStatusUpdate === 'function') {
+                onStatusUpdate({
+                    phase: 'fallback',
+                    fromModel: selectedModel,
+                    toModel: fbModel,
+                    status: lastError.status || 0
+                });
+            }
+            try {
+                const res = await executeSingleGeminiAttempt({
+                    apiKey,
+                    model: fbModel,
+                    input,
+                    systemInstruction,
+                    responseSchema,
+                    thinkingLevel,
+                    maxOutputTokens,
+                    timeoutMs
+                });
+                return { ...res, fallbackFrom: selectedModel };
+            } catch (fbErr) {
+                lastError = fbErr;
+                if (!fbErr || !fbErr.isFallbackable) {
+                    break;
+                }
+            }
+        }
+    }
+
+    throw lastError;
 }
 
 window.callGeminiInteraction = callGeminiInteraction;
@@ -5106,7 +5225,11 @@ window.testGeminiConnection = async function() {
             `✅ <strong>Kết nối thành công!</strong> • Model: <code>${escapeHtml(res.model)}</code> • Phản hồi: <code>${escapeHtml(preview)}</code> (${res.latencyMs}ms).<br><span style="opacity:0.9;">Hãy bấm <strong>💾 Lưu cài đặt</strong> để áp dụng ngay.</span>`
         );
     } catch (err) {
-        showAiTestResult('error', `❌ <strong>Kết nối thất bại:</strong> ${escapeHtml(err.message || 'Lỗi không xác định')}`);
+        const isCapacity = err && (err.status >= 500 || err.status === 429);
+        const extraTip = isCapacity
+            ? `<br><small style="opacity:0.9;">💡 Mẹo: Nếu ${escapeHtml(modelLabel)} đang cao điểm, hãy thử chọn <strong>Gemini 3.8 Flash</strong> hoặc <strong>Gemini 3.5 Flash-Lite</strong> ở danh sách trên (hoặc bấm Lưu — Phần 4 có tự động dự phòng khi gặp lỗi 503).</small>`
+            : '';
+        showAiTestResult('error', `❌ <strong>Kết nối thất bại:</strong> ${escapeHtml(err.message || 'Lỗi không xác định')}${extraTip}`);
     } finally {
         if (testBtn) {
             testBtn.disabled = false;
@@ -5248,6 +5371,7 @@ let part4State = {
     draftText: '',
     isGrading: false,
     error: null,
+    errorStatus: null,
     lastGradedAt: 0
 };
 
@@ -5481,8 +5605,12 @@ function renderAiFeedbackCard(feedbackData, userSentence, metaInfo = null) {
             </div>`).join('')
         : `<div class="ai-native-item"><strong>"${escapeHtml(corrected)}"</strong></div>`;
 
-    const modelFooterText = metaInfo?.model
-        ? `<div style="font-size: 11px; color: var(--text-subtle); text-align: right;">Chấm bởi ${escapeHtml(GEMINI_MODEL_LABELS[metaInfo.model] || metaInfo.model)}${metaInfo.latencyMs ? ` • ${metaInfo.latencyMs}ms` : ''}</div>`
+    const modelName = metaInfo?.model ? (GEMINI_MODEL_LABELS[metaInfo.model] || metaInfo.model) : '';
+    const fallbackNote = (metaInfo?.fallbackFrom && metaInfo.fallbackFrom !== metaInfo.model)
+        ? `⚡ Dự phòng tự động từ ${escapeHtml(GEMINI_MODEL_LABELS[metaInfo.fallbackFrom] || metaInfo.fallbackFrom)} • `
+        : '';
+    const modelFooterText = modelName
+        ? `<div style="font-size: 11px; color: var(--text-subtle); text-align: right;">${fallbackNote}Chấm bởi ${escapeHtml(modelName)}${metaInfo.latencyMs ? ` • ${metaInfo.latencyMs}ms` : ''}</div>`
         : '';
 
     return `
@@ -6175,6 +6303,7 @@ window.submitPart4Grading = async function() {
 
     part4State.isGrading = true;
     part4State.error = null;
+    part4State.errorStatus = null;
     renderPart4Workspace(items);
 
     const systemInstruction = `You are a friendly, expert TOEIC Writing & English grammar tutor for Vietnamese learners.
@@ -6195,7 +6324,21 @@ Grade this sentence on a 0-5 scale (0.5 increments), estimate TOEIC Writing band
             systemInstruction,
             responseSchema: PART4_GRADING_SCHEMA,
             thinkingLevel: 'low',
-            timeoutMs: 30000
+            timeoutMs: 22000,
+            maxRetries: 1,
+            allowFallback: true,
+            onStatusUpdate: (info) => {
+                const subEl = document.getElementById('part4LoadingSubtext');
+                if (!subEl || !info) return;
+                if (info.phase === 'retry') {
+                    const mLabel = GEMINI_MODEL_LABELS[info.model] || info.model;
+                    subEl.textContent = `⏳ ${mLabel} đang bận (${info.status || '...'}), hệ thống đang tự động thử lại lần ${info.attempt}...`;
+                } else if (info.phase === 'fallback') {
+                    const fromLabel = GEMINI_MODEL_LABELS[info.fromModel] || info.fromModel;
+                    const toLabel = GEMINI_MODEL_LABELS[info.toModel] || info.toModel;
+                    subEl.textContent = `⚡ ${fromLabel} đang quá tải (${info.status || 503}) — tự động chuyển sang ${toLabel} để chấm ngay cho bạn...`;
+                }
+            }
         });
 
         const parsed = res.parsedJson || safeParseAiJson(res.text);
@@ -6207,6 +6350,7 @@ Grade this sentence on a 0-5 scale (0.5 increments), estimate TOEIC Writing band
             userSentence: sentence,
             feedback: parsed,
             model: res.model,
+            fallbackFrom: res.fallbackFrom || null,
             latencyMs: res.latencyMs,
             updatedAt: Date.now()
         });
@@ -6214,11 +6358,26 @@ Grade this sentence on a 0-5 scale (0.5 increments), estimate TOEIC Writing band
         part4State.isGrading = false;
         part4State.lastGradedAt = Date.now();
         renderPart4Workspace(items);
+
+        if (res.fallbackFrom && res.fallbackFrom !== res.model) {
+            const fromLabel = GEMINI_MODEL_LABELS[res.fallbackFrom] || res.fallbackFrom;
+            const toLabel = GEMINI_MODEL_LABELS[res.model] || res.model;
+            showToast(`⚡ ${fromLabel} đang quá tải — đã tự động chấm bằng ${toLabel}!`);
+        }
     } catch (err) {
         part4State.isGrading = false;
         part4State.error = err.message || 'Lỗi không xác định khi kết nối Gemini AI.';
+        part4State.errorStatus = err.status || null;
         renderPart4Workspace(items);
     }
+};
+
+window.switchPart4ModelAndRetry = function(modelId) {
+    const { apiKey } = getGeminiSettings();
+    const targetModel = normalizeGeminiModel(modelId);
+    saveGeminiSettings(apiKey, targetModel);
+    showToast(`⚡ Đã chuyển sang ${GEMINI_MODEL_LABELS[targetModel] || targetModel} — đang chấm lại...`);
+    return submitPart4Grading();
 };
 
 function renderPart4Workspace(items) {
@@ -6261,25 +6420,28 @@ function renderPart4Workspace(items) {
             <div class="ai-loading-card">
                 <div class="ai-spinner"></div>
                 <strong style="color: var(--text-main); font-size: 15px;">✨ Gemini AI đang chấm bài của bạn...</strong>
-                <p style="font-size: 13px; margin-top: 6px;">Đang kiểm tra ngữ pháp, độ tự nhiên và đối chiếu với chuẩn TOEIC Writing (${escapeHtml(modelLabel)}).</p>
+                <p id="part4LoadingSubtext" style="font-size: 13px; margin-top: 6px;">Đang kiểm tra ngữ pháp, độ tự nhiên và đối chiếu với chuẩn TOEIC Writing (${escapeHtml(modelLabel)}).</p>
             </div>
         `;
     } else if (part4State.error) {
+        const isCapacityErr = part4State.errorStatus === 429 || part4State.errorStatus >= 500 || (part4State.error && (part4State.error.includes('503') || part4State.error.includes('quá tải')));
         rightPaneHtml = `
             <div class="ai-feedback-preview-card" style="border-color: rgba(239, 68, 68, 0.45);">
                 <div class="ai-feedback-header">
-                    <strong style="color: var(--danger);">❌ Không thể chấm bài lúc này</strong>
-                    <button class="btn btn-outline btn-sm" onclick="openAiSettingsModal()">⚙️ Kiểm tra AI Key</button>
+                    <strong style="color: var(--danger);">${isCapacityErr ? '⏳ Máy chủ AI đang cao điểm' : '❌ Không thể chấm bài lúc này'}</strong>
+                    <button class="btn btn-outline btn-sm" onclick="openAiSettingsModal()">${isCapacityErr ? '⚙️ Đổi Model' : '⚙️ Kiểm tra AI Key'}</button>
                 </div>
                 <p style="font-size: 13.5px; color: var(--text-muted); line-height: 1.55;">${escapeHtml(part4State.error)}</p>
-                <div style="display: flex; gap: 8px;">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button class="btn btn-primary btn-sm" onclick="submitPart4Grading()">🔄 Thử chấm lại</button>
+                    ${isCapacityErr ? `<button class="btn btn-secondary btn-sm" onclick="switchPart4ModelAndRetry('gemini-3.5-flash-lite')">⚡ Đổi sang Gemini 3.5 Flash-Lite &amp; Chấm lại</button>` : ''}
                 </div>
             </div>
         `;
     } else if (savedEntry && savedEntry.feedback) {
         rightPaneHtml = renderAiFeedbackCard(savedEntry.feedback, savedEntry.userSentence, {
             model: savedEntry.model,
+            fallbackFrom: savedEntry.fallbackFrom || null,
             latencyMs: savedEntry.latencyMs
         });
     } else {
