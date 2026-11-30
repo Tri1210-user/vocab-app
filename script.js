@@ -4686,11 +4686,28 @@ const GEMINI_MODEL_LABELS = {
     'gemini-4-argon': 'Gemini 4 Argon'
 };
 
+// Models that do not support 'minimal' thinking level (lowest supported is 'low')
+const GEMINI_MODELS_MIN_LOW = new Set([
+    'gemini-4-hydrogen',
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-3.8-flash'
+]);
+
 function normalizeGeminiModel(model) {
     if (model && GEMINI_MODEL_LABELS[model]) {
         return model;
     }
     return GEMINI_DEFAULT_MODEL;
+}
+
+function normalizeThinkingLevelForModel(model, thinkingLevel) {
+    if (!thinkingLevel) return null;
+    if (thinkingLevel === 'minimal' && GEMINI_MODELS_MIN_LOW.has(model)) {
+        return 'low';
+    }
+    return thinkingLevel;
 }
 
 window.getGeminiSettings = function() {
@@ -4885,8 +4902,9 @@ async function callGeminiInteraction(options = {}) {
     }
 
     const generationConfig = {};
-    if (thinkingLevel) {
-        generationConfig.thinking_level = thinkingLevel;
+    const resolvedThinking = normalizeThinkingLevelForModel(selectedModel, thinkingLevel);
+    if (resolvedThinking) {
+        generationConfig.thinking_level = resolvedThinking;
     }
     if (typeof maxOutputTokens === 'number' && maxOutputTokens > 0) {
         generationConfig.max_output_tokens = maxOutputTokens;
@@ -5074,9 +5092,8 @@ window.testGeminiConnection = async function() {
             apiKeyOverride: candidateKey,
             model: candidateModel,
             input: 'Reply strictly with the word OK.',
-            thinkingLevel: 'minimal',
-            maxOutputTokens: 24,
-            timeoutMs: 15000
+            thinkingLevel: 'low',
+            timeoutMs: 20000
         });
 
         const preview = res.text ? res.text.trim().slice(0, 40) : 'OK';
