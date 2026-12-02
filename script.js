@@ -175,6 +175,81 @@ function renderPatternBadgeHtml(pattern, extraClass = '') {
     return `<span class="${cls}" title="Cấu trúc đi kèm">${escapeHtml(clean)}</span>`;
 }
 
+function renderPatternColumnCellHtml(pattern) {
+    const badge = renderPatternBadgeHtml(pattern, 'is-col');
+    return badge || `<span class="cell-muted-dash">-</span>`;
+}
+
+// --- HEADER SHORTCUT POPOVER (? ICON) ---
+let shortcutPopoverCloseTimer = null;
+
+window.openShortcutHelpPopover = function() {
+    if (shortcutPopoverCloseTimer) {
+        clearTimeout(shortcutPopoverCloseTimer);
+        shortcutPopoverCloseTimer = null;
+    }
+    const pop = document.getElementById('shortcutHelpPopover');
+    const btn = document.getElementById('shortcutHelpBtn');
+    if (pop) pop.style.display = 'block';
+    if (btn) btn.setAttribute('aria-expanded', 'true');
+};
+
+window.closeShortcutHelpPopover = function() {
+    if (shortcutPopoverCloseTimer) {
+        clearTimeout(shortcutPopoverCloseTimer);
+        shortcutPopoverCloseTimer = null;
+    }
+    const pop = document.getElementById('shortcutHelpPopover');
+    const btn = document.getElementById('shortcutHelpBtn');
+    if (pop) pop.style.display = 'none';
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+};
+
+function scheduleShortcutPopoverClose() {
+    if (shortcutPopoverCloseTimer) clearTimeout(shortcutPopoverCloseTimer);
+    shortcutPopoverCloseTimer = setTimeout(() => {
+        window.closeShortcutHelpPopover();
+    }, 110);
+}
+
+let isShortcutPopoverInitialized = false;
+function initShortcutHelpPopover() {
+    if (isShortcutPopoverInitialized) return;
+    isShortcutPopoverInitialized = true;
+
+    const wrap = document.getElementById('shortcutHelpWrap');
+    const btn = document.getElementById('shortcutHelpBtn');
+    const pop = document.getElementById('shortcutHelpPopover');
+
+    if (wrap && btn && pop) {
+        wrap.addEventListener('mouseenter', window.openShortcutHelpPopover);
+        wrap.addEventListener('mouseleave', scheduleShortcutPopoverClose);
+        pop.addEventListener('mouseenter', window.openShortcutHelpPopover);
+        pop.addEventListener('mouseleave', scheduleShortcutPopoverClose);
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (pop.style.display === 'none' || !pop.style.display) {
+                window.openShortcutHelpPopover();
+            } else {
+                window.closeShortcutHelpPopover();
+            }
+        });
+    }
+
+    // Close immediately on scroll, wheel, Escape, or outside click
+    window.addEventListener('scroll', window.closeShortcutHelpPopover, { passive: true });
+    window.addEventListener('wheel', window.closeShortcutHelpPopover, { passive: true });
+    document.addEventListener('scroll', window.closeShortcutHelpPopover, { capture: true, passive: true });
+    document.addEventListener('keydown', (e) => {
+        if (e && e.key === 'Escape') window.closeShortcutHelpPopover();
+    });
+    document.addEventListener('click', (e) => {
+        if (wrap && e && e.target && !wrap.contains(e.target)) {
+            window.closeShortcutHelpPopover();
+        }
+    });
+}
+
 window.applyQuickInputChip = function(inputId, value) {
     const input = document.getElementById(inputId);
     if (!input) return;
@@ -2535,15 +2610,15 @@ function updateStudyTableHeaders() {
     if (viPromptCount > enPromptCount && viPromptCount > 0) {
         promptHeader.textContent = 'Nghĩa tiếng Việt';
         promptHeader.title = 'Từ hỏi (Tiếng Việt)';
-        answerHeader.innerHTML = 'Từ vựng tiếng Anh <span style="font-size: 11px; font-weight: normal; opacity: 0.8;">(Gõ đáp án rồi bấm Enter)</span>';
+        answerHeader.innerHTML = 'Từ vựng tiếng Anh <span style="font-size: 11px; font-weight: normal; opacity: 0.75;">(Gõ đáp án)</span>';
     } else if (enPromptCount > viPromptCount && enPromptCount > 0) {
-        promptHeader.textContent = 'Từ vựng (English)';
-        promptHeader.title = 'Từ vựng (English)';
-        answerHeader.innerHTML = 'Nghĩa tiếng Việt <span style="font-size: 11px; font-weight: normal; opacity: 0.8;">(Gõ đáp án rồi bấm Enter)</span>';
+        promptHeader.textContent = 'Từ / Cụm từ (English)';
+        promptHeader.title = 'Từ / Cụm từ (English)';
+        answerHeader.innerHTML = 'Nghĩa tiếng Việt <span style="font-size: 11px; font-weight: normal; opacity: 0.75;">(Gõ đáp án)</span>';
     } else {
         promptHeader.textContent = 'Thuật ngữ / Câu hỏi';
         promptHeader.title = 'Thuật ngữ / Câu hỏi';
-        answerHeader.innerHTML = 'Đáp án cần gõ <span style="font-size: 11px; font-weight: normal; opacity: 0.8;">(Gõ đáp án rồi bấm Enter)</span>';
+        answerHeader.innerHTML = 'Đáp án cần gõ';
     }
 }
 
@@ -2581,7 +2656,7 @@ function renderStudyTable() {
     updateStudyTableHeaders();
 
     if (!set || set.words.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 40px; color: var(--text-muted);">
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 40px; color: var(--text-muted);">
             Chưa có từ vựng nào trong phần này.
         </td></tr>`;
         updateStudyStats();
@@ -2595,7 +2670,7 @@ function renderStudyTable() {
     }
 
     if (wordsToRender.length === 0 && currentStudyFilter === 'starred') {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 50px 20px; color: var(--text-muted);">
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 50px 20px; color: var(--text-muted);">
             <div style="font-size: 36px; margin-bottom: 10px;">⭐</div>
             <strong style="font-size: 15px; color: var(--text-main);">Chưa có từ nào được đánh dấu cần ôn!</strong>
             <p style="margin-top: 6px; font-size: 13px;">Bấm vào biểu tượng ngôi sao <strong>☆</strong> hoặc phím tắt <strong>Alt + S</strong> ở bất kỳ dòng nào để đánh dấu các từ bạn cần tập trung ôn luyện.</p>
@@ -2624,9 +2699,9 @@ function renderStudyTable() {
         const isSelected = selectedStudyIndices.has(originalIndex);
 
         const isAnswerEnglish = !viRegex.test(item.vie) && viRegex.test(item.eng);
-        const inputPlaceholder = isAnswerEnglish 
-            ? "Gõ từ tiếng Anh rồi Enter... (F2: đáp án, Alt+S: ⭐, Alt+X: đổi)"
-            : "Gõ nghĩa rồi Enter... (F2: đáp án, Alt+S: ⭐, Alt+X: đổi)";
+        const inputPlaceholder = isAnswerEnglish
+            ? 'Gõ tiếng Anh rồi Enter...'
+            : 'Gõ đáp án rồi Enter...';
 
         let inputClass = 'answer-input';
         let resultHtml = '';
@@ -2684,11 +2759,12 @@ function renderStudyTable() {
                 <span class="stt-check-indicator">✓</span>
             </td>
             <td>
-                <span class="word-prompt">
-                    ${escapeHtml(item.eng)}${!isAnswerEnglish ? renderPatternBadgeHtml(item.pattern) : ''}
+                <div class="word-prompt">
+                    <span>${escapeHtml(item.eng)}</span>
                     <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(item.eng)}')" title="Nghe phát âm (hoặc bấm Tab)">🔊</button>
-                </span>
+                </div>
             </td>
+            <td>${renderPatternColumnCellHtml(item.pattern)}</td>
             <td><span class="type-badge">${escapeHtml(item.type || '-')}</span></td>
             <td>
                 <input type="text" class="${inputClass}" placeholder="${inputPlaceholder}" value="${escapeHtml(oldAns)}" data-index="${originalIndex}">
@@ -3454,7 +3530,7 @@ window.clearStudyAnswers = function(skipPushUndo = false) {
 window.toggleAutoSpeak = function() {
     isAutoSpeakEnabled = !isAutoSpeakEnabled;
     document.getElementById('speakIcon').textContent = isAutoSpeakEnabled ? '🔊' : '🔇';
-    document.getElementById('speakStatusText').textContent = isAutoSpeakEnabled ? 'Tự động đọc: BẬT' : 'Tự động đọc: TẮT';
+    document.getElementById('speakStatusText').textContent = isAutoSpeakEnabled ? 'Đọc: BẬT' : 'Đọc: TẮT';
     saveNavState();
 };
 
@@ -3689,7 +3765,7 @@ function renderWordListTable() {
     updateWordListTableHeaders();
 
     if (!set || set.words.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 30px; color: var(--text-muted);">Học phần này chưa có từ nào.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 30px; color: var(--text-muted);">Học phần này chưa có từ nào.</td></tr>`;
         return;
     }
 
@@ -3702,16 +3778,13 @@ function renderWordListTable() {
     });
 
     if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; padding: 20px; color: var(--text-muted);">Không tìm thấy từ vựng nào khớp với bộ lọc.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 20px; color: var(--text-muted);">Không tìm thấy từ vựng nào khớp với bộ lọc.</td></tr>`;
         return;
     }
-
-    const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
     filtered.forEach(({ w, originalIdx }, displayIdx) => {
         const tr = document.createElement('tr');
         const isStarred = !!w.starred;
-        const isSwapped = viRegex.test(w.eng) && !viRegex.test(w.vie);
         if (isStarred) {
             tr.classList.add('row-starred');
         }
@@ -3723,13 +3796,16 @@ function renderWordListTable() {
                     ${isStarred ? '⭐' : '☆'}
                 </button>
             </td>
-            <td style="color: var(--text-muted); font-weight: 600;">${displayIdx + 1}</td>
+            <td style="color: var(--text-muted); font-weight: 600; text-align: center;">${displayIdx + 1}</td>
             <td>
-                <strong>${escapeHtml(w.eng)}</strong>${!isSwapped ? renderPatternBadgeHtml(w.pattern) : ''}
-                <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(w.eng)}')" title="Phát âm">🔊</button>
+                <div class="word-prompt">
+                    <span>${escapeHtml(w.eng)}</span>
+                    <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(w.eng)}')" title="Phát âm">🔊</button>
+                </div>
             </td>
+            <td>${renderPatternColumnCellHtml(w.pattern)}</td>
             <td><span class="type-badge">${escapeHtml(w.type || '-')}</span></td>
-            <td>${escapeHtml(w.vie)}${isSwapped ? renderPatternBadgeHtml(w.pattern) : ''}</td>
+            <td>${escapeHtml(w.vie)}</td>
             <td style="text-align: center;">
                 <button class="btn btn-outline btn-sm" onclick="openEditWordModal(${originalIdx})">Sửa</button>
                 <button class="btn btn-ghost btn-sm" onclick="openDeleteWordModal(${originalIdx})" style="color: var(--danger);">Xóa</button>
@@ -3983,7 +4059,9 @@ function renderTestTable() {
 
     activeTestState.questions.forEach((q, index) => {
         const promptText = activeTestState.direction === 'en-vi' ? q.eng : q.vie;
-        const promptPatternHtml = activeTestState.direction === 'en-vi' ? renderPatternBadgeHtml(q.pattern) : '';
+        const patternColHtml = activeTestState.direction === 'en-vi'
+            ? renderPatternColumnCellHtml(q.pattern)
+            : '<span class="cell-muted-dash">-</span>';
         const answerPlaceholder = activeTestState.direction === 'en-vi' ? 'Nhập nghĩa tiếng Việt...' : 'Nhập từ tiếng Anh...';
         const speakBtn = activeTestState.direction === 'en-vi'
             ? `<button class="speak-icon-btn" onclick="speakWord('${escapeJsString(q.eng)}')" title="Phát âm">🔊</button>`
@@ -3993,11 +4071,12 @@ function renderTestTable() {
         tr.innerHTML = `
             <td style="color: var(--text-muted); font-weight: 600;">${index + 1}</td>
             <td>
-                <span class="word-prompt">
-                    ${escapeHtml(promptText)}${promptPatternHtml}
+                <div class="word-prompt">
+                    <span>${escapeHtml(promptText)}</span>
                     ${speakBtn}
-                </span>
+                </div>
             </td>
+            <td>${patternColHtml}</td>
             <td>
                 <span class="type-badge">${escapeHtml(q.type || '-')}</span>
                 <span style="font-size: 11px; color: var(--text-subtle); display: block; margin-top: 2px;">${escapeHtml(q.sourceSet)}</span>
@@ -7134,6 +7213,7 @@ window.renderPhraseAISection = function() {
 
 function restoreNavState() {
     initTheme();
+    initShortcutHelpPopover();
     updateAiStatusUI();
 
     let navState = null;
@@ -7156,7 +7236,7 @@ function restoreNavState() {
         const textEl = document.getElementById('speakStatusText');
         if (iconEl && textEl) {
             iconEl.textContent = isAutoSpeakEnabled ? '🔊' : '🔇';
-            textEl.textContent = isAutoSpeakEnabled ? 'Tự động đọc: BẬT' : 'Tự động đọc: TẮT';
+            textEl.textContent = isAutoSpeakEnabled ? 'Đọc: BẬT' : 'Đọc: TẮT';
         }
     }
 

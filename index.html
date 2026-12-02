@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.15.0">
+    <link rel="stylesheet" href="style.css?v=1.15.1">
 </head>
 <body>
     <!-- ========================================== -->
@@ -54,6 +54,32 @@
                     <span class="theme-icon-dark">🌙</span>
                     <span class="theme-icon-light" style="display: none;">☀️</span>
                 </button>
+                <div class="shortcut-help-wrap" id="shortcutHelpWrap">
+                    <button type="button" class="icon-btn shortcut-help-btn" id="shortcutHelpBtn" aria-label="Phím tắt hỗ trợ" aria-expanded="false">?</button>
+                    <div id="shortcutHelpPopover" class="shortcut-popover" style="display: none;" role="tooltip">
+                        <div class="shortcut-popover-header">
+                            <strong>⌨️ Phím tắt nhanh</strong>
+                            <span>Rê đi hoặc cuộn chuột để đóng</span>
+                        </div>
+                        <div class="shortcut-popover-groups">
+                            <div class="shortcut-group">
+                                <div class="shortcut-group-title">Luyện gõ bảng &amp; Kiểm tra</div>
+                                <div class="shortcut-row"><kbd>Enter</kbd><span>Kiểm tra &amp; xuống dòng</span></div>
+                                <div class="shortcut-row"><kbd>F2</kbd><span>Xem đáp án / gợi ý</span></div>
+                                <div class="shortcut-row"><kbd>Tab</kbd><span>Nghe phát âm tiếng Anh</span></div>
+                                <div class="shortcut-row"><kbd>Alt+S</kbd><span>Đánh dấu ⭐ cần ôn</span></div>
+                                <div class="shortcut-row"><kbd>Alt+X</kbd><span>Đổi chiều Anh ⇄ Việt</span></div>
+                                <div class="shortcut-row"><kbd>Delete</kbd><span>Xóa kết quả dòng chọn</span></div>
+                                <div class="shortcut-row"><kbd>Ctrl+Z</kbd><span>Hoàn tác thao tác</span></div>
+                            </div>
+                            <div class="shortcut-group">
+                                <div class="shortcut-group-title">Cụm từ &amp; Viết câu AI</div>
+                                <div class="shortcut-row"><kbd>Enter</kbd><span>Kiểm tra / Câu tiếp (Phần 1)</span></div>
+                                <div class="shortcut-row"><kbd>Ctrl+Enter</kbd><span>AI chấm bài ngay (Phần 4)</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
                 <button class="btn btn-ai-header btn-sm" id="aiSettingsHeaderBtn" onclick="openAiSettingsModal()" title="Cài đặt Google Gemini AI & Kiểm tra kết nối">
                     <span class="ai-status-dot unconfigured" id="aiHeaderStatusDot"></span>
                     <span>🤖 AI Studio</span>
@@ -519,30 +545,15 @@
                     </div>
 
                     <div class="toolbar-controls">
-                        <div class="shortcut-tip" title="Các phím tắt hỗ trợ khi học từ">
-                            <span><kbd>Enter</kbd> Kiểm tra</span>
-                            <span>•</span>
-                            <span><kbd>F2</kbd> Đáp án</span>
-                            <span>•</span>
-                            <span><kbd>Alt+S</kbd> Đánh dấu ⭐</span>
-                            <span>•</span>
-                            <span><kbd>Delete</kbd> Xóa kết quả</span>
-                            <span>•</span>
-                            <span><kbd>Alt+X</kbd> Đổi Anh ⇄ Việt</span>
-                            <span>•</span>
-                            <span><kbd>Ctrl+Z</kbd> Hoàn tác</span>
-                            <span>•</span>
-                            <span><kbd>Tab</kbd> Phát âm</span>
-                        </div>
-                        <button id="btnToggleSpeak" class="btn btn-outline btn-sm" onclick="toggleAutoSpeak()">
+                        <button id="btnToggleSpeak" class="btn btn-outline btn-sm" onclick="toggleAutoSpeak()" title="Bật/tắt tự động phát âm khi chuyển dòng">
                             <span id="speakIcon">🔊</span>
-                            <span id="speakStatusText">Tự động đọc: BẬT</span>
+                            <span id="speakStatusText">Đọc: BẬT</span>
                         </button>
                         <button class="btn btn-outline btn-sm" onclick="swapAllWordsInCurrentSet()" title="Hoán đổi chiều Anh ⇄ Việt toàn bộ học phần">
-                            🔄 Đổi toàn bộ
+                            🔄 Đổi chiều
                         </button>
                         <button class="btn btn-ghost btn-sm" onclick="clearStudyAnswers()" title="Xóa toàn bộ câu trả lời của bài học để làm lại">
-                            🧹 Xóa tất cả
+                            🧹 Xóa bài
                         </button>
                     </div>
 
@@ -578,11 +589,12 @@
                         <thead>
                             <tr>
                                 <th style="width: 44px; text-align: center;" title="Đánh dấu từ cần ôn (Alt+S)">⭐</th>
-                                <th class="stt-header" style="width: 52px; text-align: center;" title="Bấm để chọn tất cả hoặc bỏ chọn tất cả các dòng" onclick="toggleSelectAllStudyRows()">STT</th>
-                                <th style="width: 24%;" id="studyColPromptHeader">Từ vựng (English)</th>
-                                <th style="width: 13%;">Loại từ</th>
-                                <th id="studyColAnswerHeader">Nghĩa tiếng Việt (Gõ đáp án rồi bấm Enter)</th>
-                                <th style="width: 27%;">Kết quả kiểm tra <span style="font-size: 11px; font-weight: normal; opacity: 0.75;">(F2: Xem đáp án)</span></th>
+                                <th class="stt-header" style="width: 48px; text-align: center;" title="Bấm để chọn tất cả hoặc bỏ chọn tất cả các dòng" onclick="toggleSelectAllStudyRows()">STT</th>
+                                <th style="width: 27%;" id="studyColPromptHeader">Từ vựng (English)</th>
+                                <th style="width: 14%;">Cấu trúc đi kèm</th>
+                                <th style="width: 11%;">Loại từ</th>
+                                <th id="studyColAnswerHeader" style="width: 23%;">Nghĩa tiếng Việt (Gõ đáp án)</th>
+                                <th style="width: 18%;">Kết quả <span style="font-size: 11px; font-weight: normal; opacity: 0.75;">(F2)</span></th>
                             </tr>
                         </thead>
                         <tbody id="vocabBody"></tbody>
@@ -729,11 +741,12 @@
                         <thead>
                             <tr>
                                 <th style="width: 44px; text-align: center;" title="Đánh dấu cần ôn">⭐</th>
-                                <th style="width: 50px;">STT</th>
-                                <th style="width: 30%;" id="wordListColPromptHeader">Tiếng Anh</th>
-                                <th style="width: 15%;">Loại từ</th>
+                                <th style="width: 48px; text-align: center;">STT</th>
+                                <th style="width: 26%;" id="wordListColPromptHeader">Tiếng Anh</th>
+                                <th style="width: 14%;">Cấu trúc đi kèm</th>
+                                <th style="width: 11%;">Loại từ</th>
                                 <th id="wordListColAnswerHeader">Tiếng Việt</th>
-                                <th style="width: 140px; text-align: center;">Hành động</th>
+                                <th style="width: 130px; text-align: center;">Hành động</th>
                             </tr>
                         </thead>
                         <tbody id="wordListBody"></tbody>
@@ -939,11 +952,12 @@
                         <table class="modern-table" id="testTable">
                             <thead>
                                 <tr>
-                                    <th style="width: 60px;">STT</th>
+                                    <th style="width: 52px;">STT</th>
                                     <th style="width: 25%;">Từ kiểm tra</th>
-                                    <th style="width: 15%;">Loại từ / Nguồn</th>
-                                    <th>Câu trả lời của bạn</th>
-                                    <th style="width: 28%;">Kết quả</th>
+                                    <th style="width: 13%;">Cấu trúc đi kèm</th>
+                                    <th style="width: 13%;">Loại từ / Nguồn</th>
+                                    <th style="width: 25%;">Câu trả lời của bạn</th>
+                                    <th style="width: 19%;">Kết quả</th>
                                 </tr>
                             </thead>
                             <tbody id="testTableBody"></tbody>
@@ -1361,6 +1375,6 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.15.0"></script></script>
+    <script src="script.js?v=1.15.1"></script></script>
 </body>
 </html>
