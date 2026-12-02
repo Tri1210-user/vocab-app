@@ -5429,7 +5429,8 @@ function renderPhraseAIBanner() {
 
 let part1State = {
     contextKey: '',
-    mode: 'chunk', // 'chunk' (gõ từ khóa còn thiếu) | 'full' (gõ cả cụm)
+    mode: 'random', // 'random' | 'single' | 'multi' | 'full'
+    showFirstLetterHint: true,
     deck: [],
     currentIndex: 0,
     userInput: '',
@@ -5441,6 +5442,12 @@ let part1State = {
     answeredMap: {}, // { [deckIdx]: 'correct' | 'wrong' }
     wrongItems: [],
     isCompleted: false
+};
+
+let phraseCatalogState = {
+    collapsed: false,
+    filter: 'all', // 'all' | 'todo' | 'done' | 'wrong'
+    query: ''
 };
 
 let part4State = {
@@ -5504,35 +5511,165 @@ function normalizePhraseInput(str) {
         .toLowerCase();
 }
 
-function buildPhraseChunkPrompt(eng) {
+const PHRASE_LOW_VALUE_WORDS = new Set([
+    'i', 'a', 'an', 'the', 'you', 'your', 'my', 'we', 'our',
+    'is', 'am', 'are', 'to', 'of', 'in', 'for', 'it', 'that', 'this'
+]);
+
+function isPhraseTokenSelectable(token) {
+    const t = String(token || '').trim();
+    if (!t) return false;
+    // Skip grammatical slot placeholders like [N], [V], [sth], (N), etc.
+    if (/^[\[\(].*[\]\)]$/.test(t)) return false;
+    const stripped = t.replace(/^[.,!?;:()"']+|[.,!?;:()"']+$/g, '');
+    return /[a-zA-Z0-9]/.test(stripped);
+}
+
+function buildHintMaskForPhrase(text, maxUnderscores = 6) {
+    return String(text || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(w => {
+            const cleanW = w.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+            if (!cleanW) return w;
+            if (cleanW.length > 2) return `${cleanW[0]}${'_'.repeat(Math.min(cleanW.length - 1, maxUnderscores))}`;
+            if (cleanW.length === 2) return `${cleanW[0]}_`;
+            return cleanW;
+        })
+        .join(' ');
+}
+
+function buildPhraseChunkPrompt(eng, clozeMode = 'random', forcedRange = null) {
     const clean = (eng || '').trim().replace(/\s+/g, ' ');
     if (!clean) {
-        return { prefix: '', targetBlank: '', fullEng: '', accepted: [], isSingleWord: true, hintMask: '' };
+        return {
+            prefix: '', suffix: '', targetBlank: '', fullEng: '', accepted: [],
+            isSingleWord: true, hintMask: '', blankWordCount: 0, startIndex: 0, endIndex: 0, clozeMode
+        };
     }
+
     const words = clean.split(' ');
     if (words.length <= 1) {
         const w = words[0];
         const hintMask = w.length > 2 ? `${w[0]}${'_'.repeat(Math.min(w.length - 1, 7))}` : w;
+        const cleanBlank = w.replace(/^[.,!?;:()"]+|[.,!?;:()"]+$/g, '') || w;
         return {
             prefix: '',
-            targetBlank: clean,
+            suffix: '',
+            targetBlank: cleanBlank,
             fullEng: clean,
-            accepted: [normalizePhraseInput(clean)],
+            accepted: [normalizePhraseInput(cleanBlank), normalizePhraseInput(clean)].filter((v, i, a) => v && a.indexOf(v) === i),
             isSingleWord: true,
-            hintMask
+            hintMask,
+            blankWordCount: 1,
+            startIndex: 0,
+            endIndex: 0,
+            clozeMode: 'single'
         };
     }
-    const lastWord = words[words.length - 1];
-    const prefix = words.slice(0, -1).join(' ');
-    const normLast = normalizePhraseInput(lastWord);
+
+    const mode = ['random', 'single', 'multi', 'full'].includes(clozeMode) ? clozeMode : 'random';
+    const selectableIndices = [];
+    words.forEach((tok, idx) => {
+        if (isPhraseTokenSelectable(tok)) selectableIndices.push(idx);
+    });
+    if (selectableIndices.length === 0) {
+        selectableIndices.push(words.length - 1);
+    }
+
+    // Build contiguous multi-word span candidates (2 or 3 words) skipping placeholders like [N]
+    const multiSpans = [];
+    const maxLen = Math.min(3, Math.max(2, words.length - 1));
+    for (let len = 2; len <= maxLen; len++) {
+        for (let s = 0; s <= words.length - len; s++) {
+            const e = s + len - 1;
+            const slice = words.slice(s, e + 1);
+            // Leave at least 1 token visible as anchor & keep all hidden tokens selectable
+            if (len < words.length && slice.every(isPhraseTokenSelectable)) {
+                const hasContent = slice.some(t => !PHRASE_LOW_VALUE_WORDS.has(t.replace(/^[.,!?;:()"']+|[.,!?;:()"']+$/g, '').toLowerCase()));
+                multiSpans.push({ start: s, end: e, hasContent });
+            }
+        }
+    }
+
+    let startIdx = words.length - 1;
+    let endIdx = words.length - 1;
+
+    if (forcedRange && Number.isInteger(forcedRange.start) && Number.isInteger(forcedRange.end)) {
+        startIdx = Math.max(0, Math.min(words.length - 1, forcedRange.start));
+        endIdx = Math.max(startIdx, Math.min(words.length - 1, forcedRange.end));
+    } else {
+        let effectiveStyle = mode === 'full' ? 'single' : mode;
+        if (mode === 'random') {
+            if (words.length >= 4 && multiSpans.length > 0) {
+                effectiveStyle = Math.random() < 0.45 ? 'multi' : 'single';
+            } else if (words.length === 3 && multiSpans.length > 0) {
+                effectiveStyle = Math.random() < 0.3 ? 'multi' : 'single';
+            } else {
+                effectiveStyle = 'single';
+            }
+        }
+
+        if (effectiveStyle === 'multi' && multiSpans.length > 0) {
+            const preferredSpans = multiSpans.filter(sp => sp.hasContent);
+            const pool = preferredSpans.length > 0 ? preferredSpans : multiSpans;
+            const pick = pool[Math.floor(Math.random() * pool.length)];
+            startIdx = pick.start;
+            endIdx = pick.end;
+        } else {
+            // Single random selectable keyword (for >=4 words prefer content words; for 2-3 words allow prepositions/particles too)
+            let pool = selectableIndices;
+            if (words.length >= 4) {
+                const contentOnly = selectableIndices.filter(idx => {
+                    const bare = words[idx].replace(/^[.,!?;:()"']+|[.,!?;:()"']+$/g, '').toLowerCase();
+                    return !PHRASE_LOW_VALUE_WORDS.has(bare);
+                });
+                if (contentOnly.length >= 1) pool = contentOnly;
+            }
+            const pickIdx = pool[Math.floor(Math.random() * pool.length)];
+            startIdx = pickIdx;
+            endIdx = pickIdx;
+        }
+    }
+
+    const slice = words.slice(startIdx, endIdx + 1);
+    const firstRaw = slice[0];
+    const lastRaw = slice[slice.length - 1];
+    const leadPunctMatch = firstRaw.match(/^([.,!?;:()"]+)/);
+    const trailPunctMatch = lastRaw.match(/([.,!?;:()"]+)$/);
+
+    const leadPunct = leadPunctMatch ? leadPunctMatch[1] : '';
+    const trailPunct = trailPunctMatch ? trailPunctMatch[1] : '';
+
+    const cleanedSlice = slice.map((tok, i) => {
+        let s = tok;
+        if (i === 0 && leadPunct) s = s.slice(leadPunct.length);
+        if (i === slice.length - 1 && trailPunct) s = s.slice(0, s.length - trailPunct.length);
+        return s;
+    });
+
+    const targetBlank = cleanedSlice.join(' ').trim() || slice.join(' ');
+    const prefixBase = words.slice(0, startIdx).join(' ');
+    const suffixBase = words.slice(endIdx + 1).join(' ');
+    const prefix = prefixBase ? (leadPunct ? `${prefixBase} ${leadPunct}` : prefixBase) : leadPunct;
+    const suffix = suffixBase ? (trailPunct ? `${trailPunct} ${suffixBase}` : suffixBase) : trailPunct;
+
+    const normBlank = normalizePhraseInput(targetBlank);
     const normFull = normalizePhraseInput(clean);
+    const blankWordCount = targetBlank.split(/\s+/).filter(Boolean).length;
+
     return {
         prefix,
-        targetBlank: lastWord,
+        suffix,
+        targetBlank,
         fullEng: clean,
-        accepted: normLast === normFull ? [normFull] : [normLast, normFull],
+        accepted: normBlank === normFull ? [normFull] : [normBlank, normFull],
         isSingleWord: false,
-        hintMask: ''
+        hintMask: buildHintMaskForPhrase(targetBlank, 6),
+        blankWordCount,
+        startIndex: startIdx,
+        endIndex: endIdx,
+        clozeMode: mode
     };
 }
 
@@ -5781,17 +5918,51 @@ window.togglePhraseItemStar = function(wordIndex, event) {
 // PART 1 ENGINE: COLLOCATION REFLEX (OFFLINE, KEYBOARD-FIRST)
 // ==========================================================================
 
+function formatPart1HighlightedPhrase(card) {
+    if (!card || !card.chunk) return escapeHtml(card?.eng || '');
+    const ch = card.chunk;
+    if (ch.isSingleWord || !ch.targetBlank) {
+        return `<mark class="part1-answer-highlight">${escapeHtml(card.eng)}</mark>${renderPatternBadgeHtml(card.pattern)}`;
+    }
+    const pre = ch.prefix ? `${escapeHtml(ch.prefix)} ` : '';
+    const mid = `<mark class="part1-answer-highlight">${escapeHtml(ch.targetBlank)}</mark>`;
+    const suf = ch.suffix ? ` ${escapeHtml(ch.suffix)}` : '';
+    return `${pre}${mid}${suf}${renderPatternBadgeHtml(card.pattern)}`;
+}
+
+function getPart1InputPlaceholder(card) {
+    if (!card) return 'Gõ đáp án...';
+    if (part1State.mode === 'full') return 'Gõ cả cụm từ tiếng Anh...';
+    if (card.chunk && card.chunk.isSingleWord) {
+        return (part1State.showFirstLetterHint && card.chunk.hintMask)
+            ? `Gõ cả từ (${card.chunk.hintMask})...`
+            : 'Gõ cả từ tiếng Anh...';
+    }
+    const wc = (card.chunk && card.chunk.blankWordCount) || 1;
+    if (part1State.showFirstLetterHint && card.chunk && card.chunk.hintMask) {
+        return `Gõ ${wc} từ (${card.chunk.hintMask})...`;
+    }
+    return `Gõ ${wc} từ còn thiếu...`;
+}
+
+function normalizePart1Mode(mode) {
+    if (mode === 'chunk') return 'random';
+    return ['random', 'single', 'multi', 'full'].includes(mode) ? mode : 'random';
+}
+
 function ensurePart1Session(items, forceReset = false, customDeck = null) {
     const contextKey = `${currentSetIndex}::${currentPhraseFilter}::${items.map(i => `${i.wordIndex}:${i.eng}:${i.pattern || ''}:${i.vie}`).join('|')}`;
     if (!forceReset && !customDeck && part1State.contextKey === contextKey && part1State.deck.length > 0) {
         return;
     }
 
+    const activeMode = normalizePart1Mode(part1State.mode);
+    part1State.mode = activeMode;
     const sourceList = customDeck || items;
     part1State.contextKey = contextKey;
     part1State.deck = sourceList.map(it => ({
         ...it,
-        chunk: buildPhraseChunkPrompt(it.eng)
+        chunk: buildPhraseChunkPrompt(it.eng, activeMode)
     }));
     part1State.currentIndex = 0;
     part1State.userInput = '';
@@ -5806,11 +5977,53 @@ function ensurePart1Session(items, forceReset = false, customDeck = null) {
 }
 
 window.togglePart1Mode = function(mode) {
-    part1State.mode = mode === 'full' ? 'full' : 'chunk';
+    const nextMode = normalizePart1Mode(mode);
+    part1State.mode = nextMode;
+    part1State.deck = part1State.deck.map(it => ({
+        ...it,
+        chunk: buildPhraseChunkPrompt(it.eng, nextMode)
+    }));
     part1State.userInput = '';
     part1State.status = 'idle';
     renderPhraseAIWorkspace();
     setTimeout(() => document.getElementById('part1ReflexInput')?.focus(), 30);
+};
+
+window.rerollPart1Card = function() {
+    const card = part1State.deck[part1State.currentIndex];
+    if (!card || part1State.mode === 'full') return;
+
+    const prevKey = `${card.chunk?.startIndex}:${card.chunk?.endIndex}`;
+    let nextChunk = buildPhraseChunkPrompt(card.eng, part1State.mode);
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = buildPhraseChunkPrompt(card.eng, part1State.mode);
+        if (`${candidate.startIndex}:${candidate.endIndex}` !== prevKey) {
+            nextChunk = candidate;
+            break;
+        }
+    }
+    card.chunk = nextChunk;
+    part1State.userInput = '';
+    part1State.status = 'idle';
+    renderPhraseAIWorkspace();
+    setTimeout(() => document.getElementById('part1ReflexInput')?.focus(), 30);
+};
+
+window.togglePart1Hint = function() {
+    part1State.showFirstLetterHint = !part1State.showFirstLetterHint;
+    const card = part1State.deck[part1State.currentIndex];
+    const hintBtn = document.getElementById('btnPart1HintToggle');
+    if (hintBtn) {
+        hintBtn.classList.toggle('active', part1State.showFirstLetterHint);
+        hintBtn.textContent = part1State.showFirstLetterHint ? '💡 Chữ đầu: BẬT' : '💡 Chữ đầu: TẮT';
+    }
+    const inputEl = document.getElementById('part1ReflexInput');
+    if (inputEl && card) {
+        inputEl.placeholder = getPart1InputPlaceholder(card);
+        inputEl.focus();
+    } else {
+        renderPhraseAIWorkspace();
+    }
 };
 
 window.shufflePart1Deck = function() {
@@ -5975,6 +6188,7 @@ window.jumpToPart1Card = function(idx) {
     part1State.userInput = '';
     part1State.status = 'idle';
     renderPhraseAIWorkspace();
+    document.getElementById('phraseAiWorkspace')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     setTimeout(() => document.getElementById('part1ReflexInput')?.focus(), 25);
 };
 
@@ -5997,6 +6211,176 @@ window.handlePart1Keydown = function(event) {
     }
 };
 
+function buildPhraseCatalogContext() {
+    if (currentPhraseStage === 'part1') {
+        const items = part1State.deck || [];
+        return {
+            stage: 'part1',
+            title: 'Mục lục cụm từ',
+            total: items.length,
+            doneCount: Object.values(part1State.answeredMap || {}).filter(v => v === 'correct').length,
+            items,
+            currentIndex: part1State.currentIndex,
+            selectFn: 'jumpToPart1Card',
+            filters: [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'todo', label: 'Chưa làm' },
+                { id: 'wrong', label: 'Cần ôn (!)' }
+            ],
+            getItemMeta: (item, idx) => {
+                const st = part1State.answeredMap[idx];
+                if (st === 'correct') return { badgeText: '✓ Đúng', badgeClass: 'cat-done', category: 'done' };
+                if (st === 'wrong') return { badgeText: '! Cần ôn', badgeClass: 'cat-warn', category: 'wrong' };
+                return { badgeText: 'Chưa làm', badgeClass: 'cat-todo', category: 'todo' };
+            }
+        };
+    }
+
+    const items = getFilteredPhraseItems();
+    const history = loadPart4History(currentSetIndex);
+    const doneCount = items.filter(it => Boolean(history[normalizePhraseInput(it.eng)])).length;
+    return {
+        stage: 'part4',
+        title: 'Mục lục cụm từ',
+        total: items.length,
+        doneCount,
+        items,
+        currentIndex: part4State.currentIndex,
+        selectFn: 'selectPart4Phrase',
+        filters: [
+            { id: 'all', label: 'Tất cả' },
+            { id: 'todo', label: 'Chưa luyện' },
+            { id: 'done', label: 'Đã chấm ⭐' }
+        ],
+        getItemMeta: (item) => {
+            const entry = history[normalizePhraseInput(item.eng)];
+            if (entry && entry.feedback) {
+                const s = clampCriterionScore(entry.feedback.score, 0);
+                return { badgeText: `${s} ⭐`, badgeClass: 'cat-done', category: 'done' };
+            }
+            return { badgeText: 'Chưa luyện', badgeClass: 'cat-todo', category: 'todo' };
+        }
+    };
+}
+
+function renderPhraseCatalogGridHtml(ctx) {
+    const validIds = ctx.filters.map(f => f.id);
+    const activeFilter = validIds.includes(phraseCatalogState.filter) ? phraseCatalogState.filter : 'all';
+    const q = (phraseCatalogState.query || '').trim().toLowerCase();
+
+    const matched = ctx.items.map((item, idx) => ({ item, idx, meta: ctx.getItemMeta(item, idx) }))
+        .filter(({ item, meta }) => {
+            const matchesFilter = activeFilter === 'all' || meta.category === activeFilter;
+            const matchesQuery = !q
+                || (item.eng || '').toLowerCase().includes(q)
+                || (item.vie || '').toLowerCase().includes(q)
+                || (item.pattern || '').toLowerCase().includes(q);
+            return matchesFilter && matchesQuery;
+        });
+
+    if (matched.length === 0) {
+        return `<div class="phrase-catalog-empty">Không có cụm từ nào khớp với bộ lọc hiện tại.</div>`;
+    }
+
+    return matched.map(({ item, idx, meta }) => {
+        const isActive = idx === ctx.currentIndex;
+        const numLabel = `#${String(idx + 1).padStart(2, '0')}`;
+        return `
+            <button type="button" class="phrase-catalog-card ${isActive ? 'is-active' : ''} ${meta.badgeClass}" onclick="${ctx.selectFn}(${idx})" title="${escapeHtml(item.eng)} — ${escapeHtml(item.vie)}">
+                <div class="catalog-card-top">
+                    <div class="catalog-card-title-wrap">
+                        <span class="catalog-num-pill">${numLabel}</span>
+                        <span class="catalog-card-eng">${escapeHtml(item.eng)}</span>
+                        ${renderPatternBadgeHtml(item.pattern, 'is-chip')}
+                    </div>
+                    <div class="catalog-card-status">
+                        ${item.starred ? '<span title="Đã đánh dấu ⭐">⭐</span>' : ''}
+                        <span class="catalog-status-badge ${meta.badgeClass}">${escapeHtml(meta.badgeText)}</span>
+                    </div>
+                </div>
+                <div class="catalog-card-vie">${escapeHtml(item.vie || '(Chưa có nghĩa)')}</div>
+            </button>
+        `;
+    }).join('');
+}
+
+function refreshPhraseCatalogUI() {
+    const ctx = buildPhraseCatalogContext();
+    const validIds = ctx.filters.map(f => f.id);
+    if (!validIds.includes(phraseCatalogState.filter)) phraseCatalogState.filter = 'all';
+
+    const gridEl = document.getElementById('phraseCatalogGrid');
+    if (gridEl) {
+        gridEl.innerHTML = renderPhraseCatalogGridHtml(ctx);
+        gridEl.style.display = phraseCatalogState.collapsed ? 'none' : '';
+    }
+    const collapseBtn = document.getElementById('btnToggleCatalogCollapse');
+    if (collapseBtn) {
+        collapseBtn.textContent = phraseCatalogState.collapsed ? '▸ Mở danh sách' : '▾ Thu gọn';
+    }
+    ctx.filters.forEach(f => {
+        const chip = document.getElementById(`catalogFilterBtn_${f.id}`);
+        if (chip) chip.classList.toggle('active', phraseCatalogState.filter === f.id);
+    });
+}
+
+window.togglePhraseCatalogCollapse = function() {
+    phraseCatalogState.collapsed = !phraseCatalogState.collapsed;
+    refreshPhraseCatalogUI();
+};
+
+window.setPhraseCatalogFilter = function(filterId) {
+    phraseCatalogState.filter = filterId || 'all';
+    if (phraseCatalogState.collapsed) phraseCatalogState.collapsed = false;
+    refreshPhraseCatalogUI();
+};
+
+window.handlePhraseCatalogSearch = function(val) {
+    phraseCatalogState.query = val || '';
+    if (phraseCatalogState.collapsed) phraseCatalogState.collapsed = false;
+    refreshPhraseCatalogUI();
+};
+
+function renderPhraseCatalogPanel() {
+    const ctx = buildPhraseCatalogContext();
+    const validIds = ctx.filters.map(f => f.id);
+    const activeFilter = validIds.includes(phraseCatalogState.filter) ? phraseCatalogState.filter : 'all';
+
+    const filtersHtml = ctx.filters.map(f => `
+        <button type="button" id="catalogFilterBtn_${f.id}" class="filter-chip ${activeFilter === f.id ? 'active' : ''}" onclick="setPhraseCatalogFilter('${f.id}')">${escapeHtml(f.label)}</button>
+    `).join('');
+
+    return `
+        <div id="phraseCatalogPanel" class="phrase-catalog-panel">
+            <div class="phrase-catalog-header">
+                <div class="phrase-catalog-title-group">
+                    <span class="phrase-catalog-title">📚 ${escapeHtml(ctx.title)}</span>
+                    <span class="badge badge-info">${ctx.doneCount}/${ctx.total}</span>
+                    <div class="study-filter-group phrase-catalog-filters">
+                        ${filtersHtml}
+                    </div>
+                </div>
+                <div class="phrase-catalog-tools">
+                    <input
+                        type="search"
+                        id="phraseCatalogSearchInput"
+                        class="phrase-catalog-search"
+                        placeholder="🔍 Tìm nhanh cụm / nghĩa..."
+                        value="${escapeHtml(phraseCatalogState.query || '')}"
+                        oninput="handlePhraseCatalogSearch(this.value)"
+                    >
+                    <button type="button" id="btnToggleCatalogCollapse" class="btn btn-ghost btn-sm" onclick="togglePhraseCatalogCollapse()">
+                        ${phraseCatalogState.collapsed ? '▸ Mở danh sách' : '▾ Thu gọn'}
+                    </button>
+                </div>
+            </div>
+            <div id="phraseCatalogGrid" class="phrase-catalog-grid" style="${phraseCatalogState.collapsed ? 'display: none;' : ''}">
+                ${renderPhraseCatalogGridHtml(ctx)}
+            </div>
+        </div>
+    `;
+}
+
 function renderPart1Workspace(items) {
     const workspace = document.getElementById('phraseAiWorkspace');
     if (!workspace) return;
@@ -6018,11 +6402,16 @@ function renderPart1Workspace(items) {
                 <span class="p-stat-item stat-streak">🔥 Chuỗi: ${part1State.streak}</span>
             </div>
             <div class="phrase-mode-controls">
-                <div class="study-filter-group" title="Chọn kiểu gõ phản xạ">
-                    <button class="filter-chip ${part1State.mode === 'chunk' ? 'active' : ''}" onclick="togglePart1Mode('chunk')">Điền từ còn thiếu</button>
-                    <button class="filter-chip ${part1State.mode === 'full' ? 'active' : ''}" onclick="togglePart1Mode('full')">Gõ cả cụm</button>
+                <div class="study-filter-group" title="Chọn chế độ ẩn từ luyện phản xạ">
+                    <button class="filter-chip ${part1State.mode === 'random' ? 'active' : ''}" onclick="togglePart1Mode('random')" title="Ngẫu nhiên ẩn 1 từ bất kỳ hoặc 2-3 từ liên tiếp">🎲 Random</button>
+                    <button class="filter-chip ${part1State.mode === 'single' ? 'active' : ''}" onclick="togglePart1Mode('single')" title="Luôn ẩn 1 từ khóa bất kỳ (đầu/giữa/cuối)">1 từ bất kỳ</button>
+                    <button class="filter-chip ${part1State.mode === 'multi' ? 'active' : ''}" onclick="togglePart1Mode('multi')" title="Ẩn cụm 2-3 từ liên tiếp">Nhiều từ</button>
+                    <button class="filter-chip ${part1State.mode === 'full' ? 'active' : ''}" onclick="togglePart1Mode('full')" title="Tự gõ toàn bộ cụm từ">Gõ cả cụm</button>
                 </div>
-                <button class="btn btn-outline btn-sm" onclick="shufflePart1Deck()" title="Trộn ngẫu nhiên thứ tự cụm từ">🔀 Trộn</button>
+                <button type="button" id="btnPart1HintToggle" class="filter-chip ${part1State.showFirstLetterHint ? 'active' : ''}" onclick="togglePart1Hint()" title="Bật/tắt gợi ý chữ cái đầu trong ô nhập">
+                    ${part1State.showFirstLetterHint ? '💡 Chữ đầu: BẬT' : '💡 Chữ đầu: TẮT'}
+                </button>
+                <button class="btn btn-outline btn-sm" onclick="shufflePart1Deck()" title="Trộn ngẫu nhiên & tạo vị trí khuyết mới">🔀 Trộn</button>
                 <button class="btn btn-ghost btn-sm" onclick="restartPart1()" title="Làm lại từ đầu">🔄 Làm lại</button>
             </div>
         </div>
@@ -6072,27 +6461,31 @@ function renderPart1Workspace(items) {
 
     const card = part1State.deck[part1State.currentIndex];
     const progressPct = Math.round(((part1State.currentIndex + (part1State.status !== 'idle' ? 1 : 0)) / total) * 100);
-    const isChunk = part1State.mode === 'chunk';
-    const prefixHtml = isChunk
+    const isFullMode = part1State.mode === 'full';
+    const prefixHtml = (!isFullMode && card.chunk)
         ? (card.chunk.isSingleWord
-            ? `<span class="part1-prefix-text" title="Gợi ý chữ cái đầu">${escapeHtml(card.chunk.hintMask)}</span>`
-            : `<span class="part1-prefix-text">${escapeHtml(card.chunk.prefix)}</span>`)
+            ? (part1State.showFirstLetterHint && card.chunk.hintMask
+                ? `<span class="part1-prefix-text" title="Gợi ý chữ cái đầu">${escapeHtml(card.chunk.hintMask)}</span>`
+                : '')
+            : (card.chunk.prefix ? `<span class="part1-prefix-text">${escapeHtml(card.chunk.prefix)}</span>` : ''))
+        : '';
+    const suffixHtml = (!isFullMode && card.chunk && !card.chunk.isSingleWord && card.chunk.suffix)
+        ? `<span class="part1-suffix-text">${escapeHtml(card.chunk.suffix)}</span>`
         : '';
 
     const inputClass = part1State.status === 'correct'
         ? 'input-correct'
         : (part1State.status === 'wrong' ? 'input-wrong' : (part1State.status === 'revealed' ? 'input-revealed' : ''));
 
-    const placeholderText = isChunk
-        ? (card.chunk.isSingleWord ? 'Gõ cả từ tiếng Anh...' : 'Gõ từ còn thiếu...')
-        : 'Gõ cả cụm từ tiếng Anh...';
+    const placeholderText = getPart1InputPlaceholder(card);
+    const highlightedHtml = formatPart1HighlightedPhrase(card);
 
     let feedbackHtml = '';
     if (part1State.status === 'correct') {
         feedbackHtml = `
             <div class="part1-feedback-banner is-correct">
                 <div>
-                    ✅ <strong>Chính xác!</strong> Cụm hoàn chỉnh: <strong>${escapeHtml(card.eng)}</strong>${renderPatternBadgeHtml(card.pattern)}
+                    ✅ <strong>Chính xác!</strong> Cụm hoàn chỉnh: <strong>${highlightedHtml}</strong>
                 </div>
                 <button id="part1NextBtn" class="btn btn-primary btn-sm" onclick="nextPart1Card()">Câu tiếp theo (Enter) &rarr;</button>
             </div>
@@ -6101,8 +6494,8 @@ function renderPart1Workspace(items) {
         feedbackHtml = `
             <div class="part1-feedback-banner is-wrong">
                 <div>
-                    ❌ <strong>Chưa đúng.</strong> Đáp án: <strong>${escapeHtml(isChunk ? card.chunk.targetBlank : card.eng)}</strong>
-                    <span style="opacity: 0.85;">(Cả cụm: ${escapeHtml(card.eng)}${renderPatternBadgeHtml(card.pattern)})</span>
+                    ❌ <strong>Chưa đúng.</strong> Đáp án: <strong>${escapeHtml(isFullMode ? card.eng : card.chunk.targetBlank)}</strong>
+                    <span style="opacity: 0.9;">(${highlightedHtml})</span>
                 </div>
                 <div style="display: flex; gap: 8px;">
                     <button class="btn btn-outline btn-sm" onclick="retryCurrentPart1Card()">Gõ lại</button>
@@ -6114,19 +6507,16 @@ function renderPart1Workspace(items) {
         feedbackHtml = `
             <div class="part1-feedback-banner is-revealed">
                 <div>
-                    💡 <strong>Gợi ý đáp án:</strong> <strong>${escapeHtml(card.eng)}</strong>${renderPatternBadgeHtml(card.pattern)}
+                    💡 <strong>Gợi ý đáp án:</strong> <strong>${highlightedHtml}</strong>
                 </div>
                 <button id="part1NextBtn" class="btn btn-primary btn-sm" onclick="nextPart1Card()">Tiếp theo (Enter) &rarr;</button>
             </div>
         `;
     }
 
-    const jumpChipsHtml = part1State.deck.map((d, idx) => {
-        const resState = part1State.answeredMap[idx];
-        const isActive = idx === part1State.currentIndex;
-        const doneCls = resState === 'correct' ? 'done' : '';
-        return `<button type="button" class="phrase-jump-chip ${isActive ? 'active' : ''} ${doneCls}" onclick="jumpToPart1Card(${idx})">#${idx + 1} ${resState === 'correct' ? '✓' : (resState === 'wrong' ? '!' : '')}</button>`;
-    }).join('');
+    const blankBadgeText = isFullMode
+        ? 'Gõ cả cụm'
+        : `Ẩn ${card.chunk?.blankWordCount || 1} từ`;
 
     workspace.innerHTML = `
         ${topBarHtml}
@@ -6136,13 +6526,17 @@ function renderPart1Workspace(items) {
             </div>
 
             <div class="part1-card-header">
-                <div style="display: flex; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <span class="badge badge-info">Câu ${part1State.currentIndex + 1}/${total}</span>
                     ${card.type ? `<span class="type-badge">${escapeHtml(card.type)}</span>` : ''}
+                    <span class="badge part1-blank-mode-badge">${blankBadgeText}</span>
                 </div>
-                <button type="button" id="part1CardStarBtn" class="btn btn-ghost btn-sm ${card.starred ? 'active' : ''}" onclick="togglePhraseItemStar(${card.wordIndex}, event)" title="Đánh dấu cần ôn (Alt+S)">
-                    ${card.starred ? '⭐ Đã đánh dấu' : '☆ Đánh dấu ôn'}
-                </button>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    ${!isFullMode && !card.chunk?.isSingleWord ? `<button type="button" class="btn btn-ghost btn-sm" onclick="rerollPart1Card()" title="Đổi ngẫu nhiên vị trí ẩn từ cho câu này">🎲 Đổi chỗ ẩn</button>` : ''}
+                    <button type="button" id="part1CardStarBtn" class="btn btn-ghost btn-sm ${card.starred ? 'active' : ''}" onclick="togglePhraseItemStar(${card.wordIndex}, event)" title="Đánh dấu cần ôn (Alt+S)">
+                        ${card.starred ? '⭐ Đã đánh dấu' : '☆ Đánh dấu ôn'}
+                    </button>
+                </div>
             </div>
 
             <div class="part1-meaning-box">
@@ -6156,7 +6550,7 @@ function renderPart1Workspace(items) {
                     type="text"
                     id="part1ReflexInput"
                     class="part1-reflex-input ${inputClass}"
-                    placeholder="${placeholderText}"
+                    placeholder="${escapeHtml(placeholderText)}"
                     value="${escapeHtml(part1State.userInput)}"
                     oninput="handlePart1Input(this.value)"
                     onkeydown="handlePart1Keydown(event)"
@@ -6164,6 +6558,7 @@ function renderPart1Workspace(items) {
                     autocapitalize="off"
                     spellcheck="false"
                 >
+                ${suffixHtml}
                 ${renderPatternBadgeHtml(card.pattern, 'is-part1')}
                 <button type="button" class="btn btn-outline btn-sm" data-phrase="${escapeHtml(card.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Nghe phát âm (Tab)">
                     🔊 Nghe
@@ -6191,10 +6586,7 @@ function renderPart1Workspace(items) {
             </div>
         </div>
 
-        <div class="phrase-jump-strip" title="Nhảy nhanh tới câu bất kỳ">
-            <span style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-right: 4px;">Đi tới:</span>
-            ${jumpChipsHtml}
-        </div>
+        ${renderPhraseCatalogPanel()}
     `;
 }
 
@@ -6280,11 +6672,13 @@ window.selectPart4Phrase = function(idx) {
     if (idx < 0 || idx >= items.length) return;
     part4State.currentIndex = idx;
     part4State.error = null;
+    part4State.errorStatus = null;
     part4State.isGrading = false;
     const history = loadPart4History(currentSetIndex);
     const saved = history[normalizePhraseInput(items[idx].eng)];
     part4State.draftText = saved ? saved.userSentence : '';
     renderPart4Workspace(items);
+    document.getElementById('phraseAiWorkspace')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     setTimeout(() => document.getElementById('part4SentenceInput')?.focus(), 30);
 };
 
@@ -6550,14 +6944,6 @@ function renderPart4Workspace(items) {
         `;
     }
 
-    const jumpChipsHtml = items.map((it, idx) => {
-        const entry = history[normalizePhraseInput(it.eng)];
-        const isActive = idx === part4State.currentIndex;
-        const doneCls = entry ? 'done' : '';
-        const scoreLabel = entry && entry.feedback ? ` (${entry.feedback.score}⭐)` : '';
-        return `<button type="button" class="phrase-jump-chip ${isActive ? 'active' : ''} ${doneCls}" onclick="selectPart4Phrase(${idx})">${escapeHtml(it.eng)}${scoreLabel}</button>`;
-    }).join('');
-
     workspace.innerHTML = `
         ${topBarHtml}
         <div class="part4-studio-grid">
@@ -6621,10 +7007,7 @@ function renderPart4Workspace(items) {
             </div>
         </div>
 
-        <div class="phrase-jump-strip" title="Chọn nhanh cụm từ để đặt câu">
-            <span style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-right: 4px;">Danh sách cụm:</span>
-            ${jumpChipsHtml}
-        </div>
+        ${renderPhraseCatalogPanel()}
     `;
 }
 
