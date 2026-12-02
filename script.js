@@ -94,6 +94,94 @@ function saveFolderData() {
     }
 }
 
+// ==========================================================================
+// SHARED WORD SCHEMA & PATTERN HELPERS (+ V, + Ving, + to V, + N, etc.)
+// ==========================================================================
+
+const PATTERN_QUICK_CHIPS = ['+ V', '+ Ving', '+ to V', '+ N', '+ sb/sth'];
+
+function looksLikeWordPattern(val) {
+    const clean = String(val || '').trim();
+    return clean.startsWith('+');
+}
+
+function buildWordObject(eng, pattern, type, vie, starred = false) {
+    const cleanEng = String(eng || '').trim();
+    const cleanPattern = String(pattern || '').trim();
+    const cleanType = String(type || '').trim();
+    const cleanVie = String(vie || '').trim();
+    const obj = {
+        eng: cleanEng,
+        type: cleanType,
+        vie: cleanVie
+    };
+    if (cleanPattern) obj.pattern = cleanPattern;
+    if (starred) obj.starred = true;
+    return obj;
+}
+
+/**
+ * Parses a delimited vocabulary/phrase line supporting:
+ * - 4+ columns: eng # pattern # type # vie
+ * - 3 columns:  eng # pattern (+...) # vie  OR  eng # type # vie
+ * - 2 columns:  eng # vie
+ */
+function parseDelimitedWordLine(rawLine, termSep = '#', allowTabFallback = false) {
+    const clean = String(rawLine || '').trim();
+    if (!clean) return null;
+
+    const sep = termSep || '#';
+    let parts = clean.split(sep);
+    if (parts.length === 1 && allowTabFallback && clean.includes('\t')) {
+        parts = clean.split('\t');
+    }
+
+    if (parts.length < 2) return null;
+
+    let eng = '';
+    let pattern = '';
+    let type = '';
+    let vie = '';
+
+    if (parts.length >= 4) {
+        eng = parts[0].trim();
+        pattern = parts[1].trim();
+        type = parts[2].trim();
+        vie = parts.slice(3).join(sep).trim();
+    } else if (parts.length === 3) {
+        eng = parts[0].trim();
+        const mid = parts[1].trim();
+        if (looksLikeWordPattern(mid)) {
+            pattern = mid;
+            type = '';
+        } else {
+            pattern = '';
+            type = mid;
+        }
+        vie = parts[2].trim();
+    } else {
+        eng = parts[0].trim();
+        vie = parts[1].trim();
+    }
+
+    if (!eng && !vie) return null;
+    return buildWordObject(eng, pattern, type, vie);
+}
+
+function renderPatternBadgeHtml(pattern, extraClass = '') {
+    const clean = String(pattern || '').trim();
+    if (!clean) return '';
+    const cls = extraClass ? `word-pattern-badge ${extraClass}` : 'word-pattern-badge';
+    return `<span class="${cls}" title="Cấu trúc đi kèm">${escapeHtml(clean)}</span>`;
+}
+
+window.applyQuickInputChip = function(inputId, value) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    input.value = value;
+    input.focus();
+};
+
 function getFolderMeta(folderName) {
     const target = folderName || 'Chưa phân loại';
     const found = folderData.find(f => f.name === target);
@@ -1447,32 +1535,32 @@ const WORD_TEMPLATES = {
         title: "TOEIC Phrases: Cụm Động Từ Thông Dụng (Phrasal Verbs)",
         setType: "phrase",
         words: [
-            { eng: "abide by", type: "phr", vie: "tuân thủ theo (luật lệ, hợp đồng)" },
-            { eng: "carry out", type: "phr", vie: "tiến hành, thực hiện" },
-            { eng: "put off", type: "phr", vie: "trì hoãn" },
-            { eng: "call off", type: "phr", vie: "hủy bỏ" },
-            { eng: "look forward to", type: "phr", vie: "mong chờ, trông đợi" },
-            { eng: "comply with", type: "phr", vie: "tuân theo quy định" },
-            { eng: "turn down", type: "phr", vie: "từ chối (lời mời, đề nghị)" },
-            { eng: "take over", type: "phr", vie: "tiếp quản, đảm nhận" },
-            { eng: "account for", type: "phr", vie: "chiếm (bao nhiêu %), giải thích" },
-            { eng: "run out of", type: "phr", vie: "hết, cạn kiệt" }
+            { eng: "abide by", pattern: "+ N", type: "phr", vie: "tuân thủ theo (luật lệ, hợp đồng)" },
+            { eng: "carry out", pattern: "+ N", type: "phr", vie: "tiến hành, thực hiện" },
+            { eng: "put off", pattern: "+ Ving / N", type: "phr", vie: "trì hoãn" },
+            { eng: "call off", pattern: "+ N", type: "phr", vie: "hủy bỏ" },
+            { eng: "look forward to", pattern: "+ Ving / N", type: "phr", vie: "mong chờ, trông đợi" },
+            { eng: "comply with", pattern: "+ N", type: "phr", vie: "tuân theo quy định" },
+            { eng: "turn down", pattern: "+ sb/sth", type: "phr", vie: "từ chối (lời mời, đề nghị)" },
+            { eng: "take over", pattern: "+ N", type: "phr", vie: "tiếp quản, đảm nhận" },
+            { eng: "account for", pattern: "+ N", type: "phr", vie: "chiếm (bao nhiêu %), giải thích" },
+            { eng: "run out of", pattern: "+ N", type: "phr", vie: "hết, cạn kiệt" }
         ]
     },
     businessCollocations: {
         title: "TOEIC Collocations: Cụm Từ Công Sở & Hợp Đồng",
         setType: "phrase",
         words: [
-            { eng: "make a decision", type: "col", vie: "đưa ra quyết định" },
+            { eng: "make a decision", pattern: "+ to V", type: "col", vie: "đưa ra quyết định" },
             { eng: "reach an agreement", type: "col", vie: "đạt được thỏa thuận" },
             { eng: "meet the deadline", type: "col", vie: "kịp thời hạn chót" },
-            { eng: "take into account", type: "col", vie: "xem xét, cân nhắc kỹ" },
-            { eng: "in charge of", type: "prep", vie: "phụ trách, chịu trách nhiệm" },
+            { eng: "take into account", pattern: "+ N", type: "col", vie: "xem xét, cân nhắc kỹ" },
+            { eng: "in charge of", pattern: "+ N / Ving", type: "prep", vie: "phụ trách, chịu trách nhiệm" },
             { eng: "get promoted", type: "phr", vie: "được thăng chức" },
             { eng: "attend a conference", type: "col", vie: "tham dự hội nghị" },
             { eng: "sign a contract", type: "col", vie: "ký kết hợp đồng" },
             { eng: "submit a report", type: "col", vie: "nộp báo cáo" },
-            { eng: "on behalf of", type: "prep", vie: "thay mặt cho ai đó" }
+            { eng: "on behalf of", pattern: "+ sb", type: "prep", vie: "thay mặt cho ai đó" }
         ]
     }
 };
@@ -1580,6 +1668,7 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null, 
                 createSetRows.push({
                     id: createSetRowIdCounter,
                     eng: w.eng || '',
+                    pattern: w.pattern || '',
                     type: w.type || '',
                     vie: w.vie || '',
                     starred: !!w.starred
@@ -1588,7 +1677,7 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null, 
         } else {
             for (let i = 0; i < 4; i++) {
                 createSetRowIdCounter++;
-                createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+                createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
             }
         }
     } else {
@@ -1599,7 +1688,7 @@ window.openCreateSetView = function(preselectedFolder = null, editIndex = null, 
         // Default 4 empty rows
         for (let i = 0; i < 4; i++) {
             createSetRowIdCounter++;
-            createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+            createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
         }
     }
 
@@ -1637,8 +1726,15 @@ function renderCreateSetWordRows() {
             </div>
             <div class="create-word-card-inputs">
                 <div class="create-input-group col-eng">
-                    <input type="text" class="create-word-input input-eng" placeholder="${isPhrase ? 'Ví dụ: comply with, get promoted...' : 'Nhập từ tiếng Anh...'}" value="${escapeHtml(row.eng)}" oninput="handleCreateWordInput(${row.id}, 'eng', this.value)" autocomplete="off">
+                    <input type="text" class="create-word-input input-eng" placeholder="${isPhrase ? 'Ví dụ: comply with, it might be a good idea to...' : 'Ví dụ: enjoy, anticipate...'}" value="${escapeHtml(row.eng)}" oninput="handleCreateWordInput(${row.id}, 'eng', this.value)" autocomplete="off">
                     <span class="create-input-label">${isPhrase ? 'CỤM TỪ / COLLOCATION (TIẾNG ANH)' : 'THUẬT NGỮ (TIẾNG ANH)'}</span>
+                </div>
+                <div class="create-input-group col-pattern">
+                    <input type="text" class="create-word-input input-pattern" placeholder="+ V, + Ving, + to V..." value="${escapeHtml(row.pattern || '')}" oninput="handleCreateWordInput(${row.id}, 'pattern', this.value)" autocomplete="off">
+                    <div class="quick-type-mini-chips">
+                        ${PATTERN_QUICK_CHIPS.map(chip => `<span onclick="setRowPattern(${row.id}, '${escapeJsString(chip)}')">${escapeHtml(chip)}</span>`).join('')}
+                    </div>
+                    <span class="create-input-label">CẤU TRÚC ĐI KÈM</span>
                 </div>
                 <div class="create-input-group col-type">
                     <input type="text" class="create-word-input input-type text-center" placeholder="${isPhrase ? 'phr, col...' : 'n, v, adj...'}" value="${escapeHtml(row.type)}" oninput="handleCreateWordInput(${row.id}, 'type', this.value)" autocomplete="off">
@@ -1690,7 +1786,7 @@ window.handleCreateWordKeydown = function(event, id) {
 window.addCreateSetRow = function(focus = false) {
     createSetRowIdCounter++;
     const newId = createSetRowIdCounter;
-    createSetRows.push({ id: newId, eng: '', type: '', vie: '' });
+    createSetRows.push({ id: newId, eng: '', pattern: '', type: '', vie: '' });
     renderCreateSetWordRows();
 
     if (focus) {
@@ -1704,7 +1800,7 @@ window.addCreateSetRow = function(focus = false) {
 window.addMultipleCreateSetRows = function(count = 5) {
     for (let i = 0; i < count; i++) {
         createSetRowIdCounter++;
-        createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+        createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
     }
     renderCreateSetWordRows();
 };
@@ -1713,7 +1809,7 @@ window.deleteCreateWordRow = function(id) {
     createSetRows = createSetRows.filter(r => r.id !== id);
     if (createSetRows.length === 0) {
         createSetRowIdCounter++;
-        createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+        createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
     }
     renderCreateSetWordRows();
 };
@@ -1737,6 +1833,15 @@ window.setRowType = function(id, type) {
         row.type = type;
         const input = document.querySelector(`.create-word-card[data-row-id="${id}"] .input-type`);
         if (input) input.value = type;
+    }
+};
+
+window.setRowPattern = function(id, pattern) {
+    const row = createSetRows.find(r => r.id === id);
+    if (row) {
+        row.pattern = pattern;
+        const input = document.querySelector(`.create-word-card[data-row-id="${id}"] .input-pattern`);
+        if (input) input.value = pattern;
     }
 };
 
@@ -1764,7 +1869,7 @@ window.cleanEmptyCreateSetRows = function() {
     createSetRows = createSetRows.filter(r => r.eng.trim() !== '' || r.vie.trim() !== '');
     if (createSetRows.length === 0) {
         createSetRowIdCounter++;
-        createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+        createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
     }
     renderCreateSetWordRows();
 };
@@ -1774,7 +1879,7 @@ window.clearAllCreateSetRows = function() {
         createSetRows = [];
         for (let i = 0; i < 3; i++) {
             createSetRowIdCounter++;
-            createSetRows.push({ id: createSetRowIdCounter, eng: '', type: '', vie: '' });
+            createSetRows.push({ id: createSetRowIdCounter, eng: '', pattern: '', type: '', vie: '' });
         }
         renderCreateSetWordRows();
     }
@@ -1818,6 +1923,7 @@ window.insertWordTemplate = function(type) {
         createSetRows.push({
             id: createSetRowIdCounter,
             eng: w.eng,
+            pattern: w.pattern || '',
             type: w.type || '',
             vie: w.vie
         });
@@ -1845,28 +1951,15 @@ window.handleCreateSetTxtFile = function(event) {
         createSetRows = createSetRows.filter(r => r.eng.trim() !== '' || r.vie.trim() !== '');
 
         lines.forEach(line => {
-            const clean = line.trim();
-            if (!clean) return;
-
-            let parts = clean.split('#');
-            if (parts.length === 1 && clean.includes('\t')) parts = clean.split('\t');
-
-            if (parts.length >= 3) {
+            const parsed = parseDelimitedWordLine(line, '#', true);
+            if (parsed) {
                 createSetRowIdCounter++;
                 createSetRows.push({
                     id: createSetRowIdCounter,
-                    eng: parts[0].trim(),
-                    type: parts[1].trim(),
-                    vie: parts.slice(2).join('#').trim()
-                });
-                addedCount++;
-            } else if (parts.length === 2) {
-                createSetRowIdCounter++;
-                createSetRows.push({
-                    id: createSetRowIdCounter,
-                    eng: parts[0].trim(),
-                    type: '',
-                    vie: parts[1].trim()
+                    eng: parsed.eng,
+                    pattern: parsed.pattern || '',
+                    type: parsed.type || '',
+                    vie: parsed.vie
                 });
                 addedCount++;
             }
@@ -1903,26 +1996,15 @@ window.applyCreateSetBulkPaste = function() {
     let count = 0;
 
     lines.forEach(line => {
-        const clean = line.trim();
-        if (!clean) return;
-
-        let parts = clean.split('#');
-        if (parts.length >= 3) {
+        const parsed = parseDelimitedWordLine(line, '#', true);
+        if (parsed) {
             createSetRowIdCounter++;
             createSetRows.push({
                 id: createSetRowIdCounter,
-                eng: parts[0].trim(),
-                type: parts[1].trim(),
-                vie: parts.slice(2).join('#').trim()
-            });
-            count++;
-        } else if (parts.length === 2) {
-            createSetRowIdCounter++;
-            createSetRows.push({
-                id: createSetRowIdCounter,
-                eng: parts[0].trim(),
-                type: '',
-                vie: parts[1].trim()
+                eng: parsed.eng,
+                pattern: parsed.pattern || '',
+                type: parsed.type || '',
+                vie: parsed.vie
             });
             count++;
         }
@@ -1950,13 +2032,8 @@ window.saveNewSet = function() {
     // Clean valid words: require at least eng or vie
     const cleanWords = [];
     createSetRows.forEach(r => {
-        const eng = r.eng.trim();
-        const type = r.type.trim();
-        const vie = r.vie.trim();
-        if (eng || vie) {
-            const wObj = { eng, type, vie };
-            if (r.starred) wObj.starred = true;
-            cleanWords.push(wObj);
+        if ((r.eng || '').trim() || (r.vie || '').trim()) {
+            cleanWords.push(buildWordObject(r.eng, r.pattern, r.type, r.vie, !!r.starred));
         }
     });
 
@@ -2563,16 +2640,18 @@ function renderStudyTable() {
                 </div>`;
         } else if (oldRes === 'wrong') {
             inputClass += ' input-wrong';
+            const expectedHtml = `${escapeHtml(item.vie)}${isAnswerEnglish ? renderPatternBadgeHtml(item.pattern) : ''}`;
             resultHtml = `
                 <div class="result-cell-content">
-                    <span class="result-wrong">❌ Sai</span> <span class="result-expected">(${escapeHtml(item.vie)})</span>
+                    <span class="result-wrong">❌ Sai</span> <span class="result-expected">(${expectedHtml})</span>
                     <button class="btn-clear-single-res" onclick="clearSingleRowResult(${originalIndex}, event)" title="Xóa kết quả dòng này">✕</button>
                 </div>`;
         } else if (oldRes === 'revealed') {
             inputClass += ' input-revealed';
+            const expectedHtml = `${escapeHtml(item.vie)}${isAnswerEnglish ? renderPatternBadgeHtml(item.pattern) : ''}`;
             resultHtml = `
                 <div class="result-cell-content">
-                    <span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${escapeHtml(item.vie)})</span>
+                    <span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${expectedHtml})</span>
                     <button class="btn-clear-single-res" onclick="clearSingleRowResult(${originalIndex}, event)" title="Xóa kết quả dòng này">✕</button>
                 </div>`;
         } else {
@@ -2606,7 +2685,7 @@ function renderStudyTable() {
             </td>
             <td>
                 <span class="word-prompt">
-                    ${escapeHtml(item.eng)}
+                    ${escapeHtml(item.eng)}${!isAnswerEnglish ? renderPatternBadgeHtml(item.pattern) : ''}
                     <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(item.eng)}')" title="Nghe phát âm (hoặc bấm Tab)">🔊</button>
                 </span>
             </td>
@@ -2659,9 +2738,13 @@ function checkStudyScore(input, index) {
     } else {
         savedResults[index] = 'wrong';
         if (resultCell) {
+            const w = set.words[index];
+            const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+            const isEngAns = !viRegex.test(w.vie) && viRegex.test(w.eng);
+            const expectedHtml = `${escapeHtml(w.vie)}${isEngAns ? renderPatternBadgeHtml(w.pattern) : ''}`;
             resultCell.innerHTML = `
                 <div class="result-cell-content">
-                    <span class="result-wrong">❌ Sai</span> <span class="result-expected">(${escapeHtml(set.words[index].vie)})</span>
+                    <span class="result-wrong">❌ Sai</span> <span class="result-expected">(${expectedHtml})</span>
                     <button class="btn-clear-single-res" onclick="clearSingleRowResult(${index}, event)" title="Xóa kết quả dòng này">✕</button>
                 </div>`;
         }
@@ -2688,9 +2771,13 @@ window.revealStudyAnswer = function(index) {
     saveStudyResults(currentSetIndex, savedResults);
 
     if (resultCell) {
+        const w = set.words[index];
+        const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+        const isEngAns = !viRegex.test(w.vie) && viRegex.test(w.eng);
+        const expectedHtml = `${escapeHtml(w.vie)}${isEngAns ? renderPatternBadgeHtml(w.pattern) : ''}`;
         resultCell.innerHTML = `
             <div class="result-cell-content">
-                <span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${escapeHtml(set.words[index].vie)})</span>
+                <span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${expectedHtml})</span>
                 <button class="btn-clear-single-res" onclick="clearSingleRowResult(${index}, event)" title="Xóa kết quả dòng này">✕</button>
             </div>`;
     }
@@ -3377,20 +3464,23 @@ window.toggleAutoSpeak = function() {
 window.handleQuickAddWord = function(event) {
     event.preventDefault();
     const engInput = document.getElementById('quickEng');
+    const patternInput = document.getElementById('quickPattern');
     const typeInput = document.getElementById('quickType');
     const vieInput = document.getElementById('quickVie');
 
     const eng = engInput.value.trim();
+    const pattern = patternInput ? patternInput.value.trim() : '';
     const type = typeInput.value.trim();
     const vie = vieInput.value.trim();
 
     if (!eng || !vie) return;
 
-    appData[currentSetIndex].words.push({ eng, type, vie });
+    appData[currentSetIndex].words.push(buildWordObject(eng, pattern, type, vie));
     saveAppData();
 
     // Reset and focus
     engInput.value = '';
+    if (patternInput) patternInput.value = '';
     typeInput.value = '';
     vieInput.value = '';
     engInput.focus();
@@ -3451,27 +3541,9 @@ function parseTxtContent(text, fileName) {
     uploadedParsedWords = [];
 
     lines.forEach(line => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-
-        // Split by # or fallback to tab
-        let parts = trimmed.split('#');
-        if (parts.length === 1 && trimmed.includes('\t')) {
-            parts = trimmed.split('\t');
-        }
-
-        if (parts.length >= 3) {
-            uploadedParsedWords.push({
-                eng: parts[0].trim(),
-                type: parts[1].trim(),
-                vie: parts.slice(2).join('#').trim()
-            });
-        } else if (parts.length === 2) {
-            uploadedParsedWords.push({
-                eng: parts[0].trim(),
-                type: '',
-                vie: parts[1].trim()
-            });
+        const parsed = parseDelimitedWordLine(line, '#', true);
+        if (parsed) {
+            uploadedParsedWords.push(parsed);
         }
     });
 
@@ -3480,7 +3552,7 @@ function parseTxtContent(text, fileName) {
         document.getElementById('fileParsedCount').textContent = `${uploadedParsedWords.length} từ hợp lệ`;
         document.getElementById('fileUploadSummary').style.display = 'block';
     } else {
-        alert("Không tìm thấy dòng từ vựng hợp lệ theo định dạng 'từ # loại từ # nghĩa'. Vui lòng kiểm tra lại file .txt!");
+        alert("Không tìm thấy dòng từ vựng hợp lệ theo định dạng 'từ # cấu trúc # loại từ # nghĩa' hoặc 'từ # loại từ # nghĩa'. Vui lòng kiểm tra lại file .txt!");
     }
 }
 
@@ -3519,29 +3591,26 @@ function updateBulkPreview() {
     let html = '';
 
     cards.forEach(card => {
-        const cleanCard = card.trim();
-        if (!cleanCard) return;
-
-        const parts = cleanCard.split(termSep);
-        const eng = parts[0]?.trim() || '';
-        const type = parts.length >= 3 ? parts[1].trim() : '';
-        const vie = parts.length >= 3 ? parts.slice(2).join(termSep).trim() : (parts[1]?.trim() || '');
-
-        if (eng || vie) {
+        const parsed = parseDelimitedWordLine(card, termSep, false);
+        if (parsed) {
             validCount++;
             html += `
                 <div class="preview-item">
                     <span class="preview-idx">${validCount}</span>
                     <div class="preview-col">
-                        <strong>${escapeHtml(eng || '...')}</strong>
+                        <strong>${escapeHtml(parsed.eng || '...')}</strong>
                         <small>Thuật ngữ</small>
                     </div>
-                    <div class="preview-col" style="flex: 0.6;">
-                        <em>${escapeHtml(type || '-')}</em><br>
+                    <div class="preview-col" style="flex: 0.7;">
+                        <span style="color: var(--primary-hover); font-weight: 600;">${escapeHtml(parsed.pattern || '-')}</span><br>
+                        <small>Cấu trúc</small>
+                    </div>
+                    <div class="preview-col" style="flex: 0.55;">
+                        <em>${escapeHtml(parsed.type || '-')}</em><br>
                         <small>Loại từ</small>
                     </div>
                     <div class="preview-col">
-                        <strong>${escapeHtml(vie || '...')}</strong>
+                        <strong>${escapeHtml(parsed.vie || '...')}</strong>
                         <small>Định nghĩa</small>
                     </div>
                 </div>
@@ -3571,23 +3640,9 @@ window.importBulkText = function() {
     let addedCount = 0;
 
     cards.forEach(card => {
-        const clean = card.trim();
-        if (!clean) return;
-
-        const parts = clean.split(termSep);
-        if (parts.length >= 3) {
-            appData[currentSetIndex].words.push({
-                eng: parts[0].trim(),
-                type: parts[1].trim(),
-                vie: parts.slice(2).join(termSep).trim()
-            });
-            addedCount++;
-        } else if (parts.length === 2) {
-            appData[currentSetIndex].words.push({
-                eng: parts[0].trim(),
-                type: '',
-                vie: parts[1].trim()
-            });
+        const parsed = parseDelimitedWordLine(card, termSep, false);
+        if (parsed) {
+            appData[currentSetIndex].words.push(parsed);
             addedCount++;
         }
     });
@@ -3611,7 +3666,9 @@ window.exportCurrentSetTxt = function() {
         return;
     }
 
-    const lines = set.words.map(w => `${w.eng} # ${w.type || ''} # ${w.vie}`);
+    const lines = set.words.map(w => w.pattern
+        ? `${w.eng} # ${w.pattern} # ${w.type || ''} # ${w.vie}`
+        : `${w.eng} # ${w.type || ''} # ${w.vie}`);
     const content = lines.join('\n');
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -3637,7 +3694,9 @@ function renderWordListTable() {
     }
 
     const filtered = set.words.map((w, originalIdx) => ({ w, originalIdx })).filter(({ w }) => {
-        const matchesQuery = w.eng.toLowerCase().includes(query) || w.vie.toLowerCase().includes(query);
+        const matchesQuery = w.eng.toLowerCase().includes(query)
+            || w.vie.toLowerCase().includes(query)
+            || (w.pattern || '').toLowerCase().includes(query);
         const matchesStarred = !currentListFilterStarred || w.starred;
         return matchesQuery && matchesStarred;
     });
@@ -3647,9 +3706,12 @@ function renderWordListTable() {
         return;
     }
 
+    const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
     filtered.forEach(({ w, originalIdx }, displayIdx) => {
         const tr = document.createElement('tr');
         const isStarred = !!w.starred;
+        const isSwapped = viRegex.test(w.eng) && !viRegex.test(w.vie);
         if (isStarred) {
             tr.classList.add('row-starred');
         }
@@ -3663,11 +3725,11 @@ function renderWordListTable() {
             </td>
             <td style="color: var(--text-muted); font-weight: 600;">${displayIdx + 1}</td>
             <td>
-                <strong>${escapeHtml(w.eng)}</strong>
+                <strong>${escapeHtml(w.eng)}</strong>${!isSwapped ? renderPatternBadgeHtml(w.pattern) : ''}
                 <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(w.eng)}')" title="Phát âm">🔊</button>
             </td>
             <td><span class="type-badge">${escapeHtml(w.type || '-')}</span></td>
-            <td>${escapeHtml(w.vie)}</td>
+            <td>${escapeHtml(w.vie)}${isSwapped ? renderPatternBadgeHtml(w.pattern) : ''}</td>
             <td style="text-align: center;">
                 <button class="btn btn-outline btn-sm" onclick="openEditWordModal(${originalIdx})">Sửa</button>
                 <button class="btn btn-ghost btn-sm" onclick="openDeleteWordModal(${originalIdx})" style="color: var(--danger);">Xóa</button>
@@ -3852,6 +3914,7 @@ window.startCustomTest = function() {
                 if (!onlyStarred || w.starred) {
                     pool.push({
                         eng: w.eng,
+                        pattern: w.pattern || '',
                         type: w.type || '',
                         vie: w.vie,
                         starred: !!w.starred,
@@ -3920,6 +3983,7 @@ function renderTestTable() {
 
     activeTestState.questions.forEach((q, index) => {
         const promptText = activeTestState.direction === 'en-vi' ? q.eng : q.vie;
+        const promptPatternHtml = activeTestState.direction === 'en-vi' ? renderPatternBadgeHtml(q.pattern) : '';
         const answerPlaceholder = activeTestState.direction === 'en-vi' ? 'Nhập nghĩa tiếng Việt...' : 'Nhập từ tiếng Anh...';
         const speakBtn = activeTestState.direction === 'en-vi'
             ? `<button class="speak-icon-btn" onclick="speakWord('${escapeJsString(q.eng)}')" title="Phát âm">🔊</button>`
@@ -3930,7 +3994,7 @@ function renderTestTable() {
             <td style="color: var(--text-muted); font-weight: 600;">${index + 1}</td>
             <td>
                 <span class="word-prompt">
-                    ${escapeHtml(promptText)}
+                    ${escapeHtml(promptText)}${promptPatternHtml}
                     ${speakBtn}
                 </span>
             </td>
@@ -4017,10 +4081,11 @@ function revealTestQuestionAnswer(index) {
     const input = document.querySelector(`.test-ans-input[data-test-idx="${index}"]`);
     const resultCell = document.querySelector(`.result-cell[data-test-res-idx="${index}"]`);
     const expected = activeTestState.direction === 'en-vi' ? q.vie : q.eng;
+    const expectedPatternHtml = activeTestState.direction === 'vi-en' ? renderPatternBadgeHtml(q.pattern) : '';
 
     activeTestState.results[index] = false;
     if (resultCell) {
-        resultCell.innerHTML = `<span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${escapeHtml(expected)})</span>`;
+        resultCell.innerHTML = `<span class="result-revealed">💡 Đáp án:</span> <span class="result-expected">(${escapeHtml(expected)}${expectedPatternHtml})</span>`;
     }
     if (input) {
         input.classList.add('input-wrong');
@@ -4049,7 +4114,8 @@ function checkTestQuestionAnswer(input, index) {
     } else {
         activeTestState.results[index] = false;
         const expected = activeTestState.direction === 'en-vi' ? q.vie : q.eng;
-        if (resultCell) resultCell.innerHTML = `<span class="result-wrong">❌ Sai</span> <span class="result-expected">(${escapeHtml(expected)})</span>`;
+        const expectedPatternHtml = activeTestState.direction === 'vi-en' ? renderPatternBadgeHtml(q.pattern) : '';
+        if (resultCell) resultCell.innerHTML = `<span class="result-wrong">❌ Sai</span> <span class="result-expected">(${escapeHtml(expected)}${expectedPatternHtml})</span>`;
         input.classList.add('input-wrong');
         input.classList.remove('input-correct');
     }
@@ -4071,7 +4137,9 @@ function renderTestFocusCard() {
 
     document.getElementById('cardSourceBadge').textContent = q.sourceSet;
     document.getElementById('cardPosBadge').textContent = `Câu ${idx + 1} / ${activeTestState.questions.length}`;
-    document.getElementById('cardPromptWord').textContent = promptText;
+    document.getElementById('cardPromptWord').innerHTML = activeTestState.direction === 'en-vi'
+        ? `${escapeHtml(promptText)}${renderPatternBadgeHtml(q.pattern, 'is-focus')}`
+        : escapeHtml(promptText);
     document.getElementById('cardPromptType').textContent = q.type ? `Loại từ: (${q.type})` : '';
 
     const speakBtn = document.getElementById('cardSpeakBtn');
@@ -4127,17 +4195,21 @@ window.submitCardAnswer = function() {
     input.disabled = true;
     document.getElementById('cardSubmitBtn').style.display = 'none';
 
+    const expectedHtml = activeTestState.direction === 'vi-en'
+        ? `${escapeHtml(expected)}${renderPatternBadgeHtml(q.pattern)}`
+        : escapeHtml(expected);
+
     if (isCorrect) {
         feedbackIcon.textContent = '✅';
         feedbackStatus.textContent = 'Chính xác!';
         feedbackStatus.className = 'feedback-status text-success';
-        feedbackDetail.textContent = `Đáp án: ${expected}`;
+        feedbackDetail.innerHTML = `Đáp án: ${expectedHtml}`;
         input.classList.add('input-correct');
     } else {
         feedbackIcon.textContent = '❌';
         feedbackStatus.textContent = 'Chưa chính xác!';
         feedbackStatus.className = 'feedback-status text-danger';
-        feedbackDetail.textContent = `Đáp án đúng là: ${expected}`;
+        feedbackDetail.innerHTML = `Đáp án đúng là: ${expectedHtml}`;
         input.classList.add('input-wrong');
     }
 
@@ -4268,7 +4340,7 @@ window.finishTest = function(promptConfirm = false) {
             item.className = 'wrong-word-item';
             item.innerHTML = `
                 <div>
-                    <strong>${escapeHtml(q.eng)}</strong>
+                    <strong>${escapeHtml(q.eng)}</strong>${renderPatternBadgeHtml(q.pattern)}
                     <span class="type-badge">${escapeHtml(q.type || '')}</span>
                     <button class="speak-icon-btn" onclick="speakWord('${escapeJsString(q.eng)}')" title="Phát âm">🔊</button>
                 </div>
@@ -4338,6 +4410,8 @@ window.openEditWordModal = function(index) {
     if (!word) return;
 
     document.getElementById('editEng').value = word.eng;
+    const patternInput = document.getElementById('editPattern');
+    if (patternInput) patternInput.value = word.pattern || '';
     document.getElementById('editType').value = word.type || '';
     document.getElementById('editVie').value = word.vie;
     document.getElementById('editWordModal').style.display = 'flex';
@@ -4351,11 +4425,14 @@ window.closeEditWordModal = function() {
 document.getElementById('btnSaveWordEdit').onclick = function() {
     if (wordIdxToEdit > -1) {
         const eng = document.getElementById('editEng').value.trim();
+        const patternEl = document.getElementById('editPattern');
+        const pattern = patternEl ? patternEl.value.trim() : '';
         const type = document.getElementById('editType').value.trim();
         const vie = document.getElementById('editVie').value.trim();
+        const existing = appData[currentSetIndex].words[wordIdxToEdit];
 
         if (eng && vie) {
-            appData[currentSetIndex].words[wordIdxToEdit] = { eng, type, vie };
+            appData[currentSetIndex].words[wordIdxToEdit] = buildWordObject(eng, pattern, type, vie, !!existing?.starred);
             saveAppData();
             renderSetDetail();
             closeEditWordModal();
@@ -5242,13 +5319,14 @@ window.testGeminiConnection = async function() {
 // --- PHRASE & SENTENCE WRITING MODE UI SHELL ---
 
 function getNormalizedWordPair(word) {
-    if (!word) return { eng: '', vie: '', type: '', starred: false };
+    if (!word) return { eng: '', pattern: '', vie: '', type: '', starred: false };
     const viRegex = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
     const rawEng = (word.eng || '').trim();
     const rawVie = (word.vie || '').trim();
     const isFlipped = viRegex.test(rawEng) && !viRegex.test(rawVie);
     return {
         eng: isFlipped ? rawVie : rawEng,
+        pattern: (word.pattern || '').trim(),
         vie: isFlipped ? rawEng : rawVie,
         type: (word.type || '').trim(),
         starred: !!word.starred
@@ -5704,7 +5782,7 @@ window.togglePhraseItemStar = function(wordIndex, event) {
 // ==========================================================================
 
 function ensurePart1Session(items, forceReset = false, customDeck = null) {
-    const contextKey = `${currentSetIndex}::${currentPhraseFilter}::${items.map(i => `${i.wordIndex}:${i.eng}:${i.vie}`).join('|')}`;
+    const contextKey = `${currentSetIndex}::${currentPhraseFilter}::${items.map(i => `${i.wordIndex}:${i.eng}:${i.pattern || ''}:${i.vie}`).join('|')}`;
     if (!forceReset && !customDeck && part1State.contextKey === contextKey && part1State.deck.length > 0) {
         return;
     }
@@ -5963,7 +6041,7 @@ function renderPart1Workspace(items) {
                     ${part1State.wrongItems.map(w => `
                         <div class="part1-wrong-item">
                             <div>
-                                <strong style="color: var(--text-main);">${escapeHtml(w.eng)}</strong>
+                                <strong style="color: var(--text-main);">${escapeHtml(w.eng)}</strong>${renderPatternBadgeHtml(w.pattern)}
                                 <span style="color: var(--text-muted); margin-left: 8px;">— ${escapeHtml(w.vie)}</span>
                             </div>
                             <button class="btn btn-ghost btn-sm" data-phrase="${escapeHtml(w.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')">🔊</button>
@@ -6014,7 +6092,7 @@ function renderPart1Workspace(items) {
         feedbackHtml = `
             <div class="part1-feedback-banner is-correct">
                 <div>
-                    ✅ <strong>Chính xác!</strong> Cụm hoàn chỉnh: <strong>${escapeHtml(card.eng)}</strong>
+                    ✅ <strong>Chính xác!</strong> Cụm hoàn chỉnh: <strong>${escapeHtml(card.eng)}</strong>${renderPatternBadgeHtml(card.pattern)}
                 </div>
                 <button id="part1NextBtn" class="btn btn-primary btn-sm" onclick="nextPart1Card()">Câu tiếp theo (Enter) &rarr;</button>
             </div>
@@ -6024,7 +6102,7 @@ function renderPart1Workspace(items) {
             <div class="part1-feedback-banner is-wrong">
                 <div>
                     ❌ <strong>Chưa đúng.</strong> Đáp án: <strong>${escapeHtml(isChunk ? card.chunk.targetBlank : card.eng)}</strong>
-                    <span style="opacity: 0.85;">(Cả cụm: ${escapeHtml(card.eng)})</span>
+                    <span style="opacity: 0.85;">(Cả cụm: ${escapeHtml(card.eng)}${renderPatternBadgeHtml(card.pattern)})</span>
                 </div>
                 <div style="display: flex; gap: 8px;">
                     <button class="btn btn-outline btn-sm" onclick="retryCurrentPart1Card()">Gõ lại</button>
@@ -6036,7 +6114,7 @@ function renderPart1Workspace(items) {
         feedbackHtml = `
             <div class="part1-feedback-banner is-revealed">
                 <div>
-                    💡 <strong>Gợi ý đáp án:</strong> <strong>${escapeHtml(card.eng)}</strong>
+                    💡 <strong>Gợi ý đáp án:</strong> <strong>${escapeHtml(card.eng)}</strong>${renderPatternBadgeHtml(card.pattern)}
                 </div>
                 <button id="part1NextBtn" class="btn btn-primary btn-sm" onclick="nextPart1Card()">Tiếp theo (Enter) &rarr;</button>
             </div>
@@ -6086,6 +6164,7 @@ function renderPart1Workspace(items) {
                     autocapitalize="off"
                     spellcheck="false"
                 >
+                ${renderPatternBadgeHtml(card.pattern, 'is-part1')}
                 <button type="button" class="btn btn-outline btn-sm" data-phrase="${escapeHtml(card.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Nghe phát âm (Tab)">
                     🔊 Nghe
                 </button>
@@ -6307,16 +6386,20 @@ window.submitPart4Grading = async function() {
     renderPart4Workspace(items);
 
     const systemInstruction = `You are a friendly, expert TOEIC Writing & English grammar tutor for Vietnamese learners.
-Evaluate the learner's English sentence for accuracy, proper usage of the target phrase/collocation, naturalness in business/TOEIC or everyday context, and coherence.
+Evaluate the learner's English sentence for accuracy, proper usage of the target phrase/collocation (including any specified following grammatical pattern such as "+ V", "+ Ving", "+ to V", "+ N", etc.), naturalness in business/TOEIC or everyday context, and coherence.
 Respond strictly in JSON matching the requested schema.
 For "corrected_sentence": preserve the learner's meaning and make only necessary grammatical/lexical fixes (or return the exact same string if completely accurate).
 Write "verdict", all error "reason" fields, and "overall_explanation_vi" in clear, natural Vietnamese.`;
 
-    const prompt = `Target English phrase: "${targetItem.eng}" (${targetItem.type || 'phrase'})
+    const patternNote = targetItem.pattern
+        ? `\nExpected following pattern / structure: "${targetItem.pattern}" (verify carefully that the words following "${targetItem.eng}" match this grammatical form)`
+        : '';
+
+    const prompt = `Target English phrase: "${targetItem.eng}" (${targetItem.type || 'phrase'})${patternNote}
 Vietnamese meaning: "${targetItem.vie}"
 Learner's sentence: "${sentence}"
 
-Grade this sentence on a 0-5 scale (0.5 increments), estimate TOEIC Writing band (0-200 scale formatted like "140-160"), check if the target phrase (or valid grammatical inflection) was properly used, explain any mistakes concisely in Vietnamese, and provide 1-2 natural native/TOEIC-level rephrases.`;
+Grade this sentence on a 0-5 scale (0.5 increments), estimate TOEIC Writing band (0-200 scale formatted like "140-160"), check if the target phrase (and its expected following pattern, if specified) was properly used, explain any mistakes concisely in Vietnamese, and provide 1-2 natural native/TOEIC-level rephrases.`;
 
     try {
         const res = await callGeminiInteraction({
@@ -6484,6 +6567,7 @@ function renderPart4Workspace(items) {
                     <div class="part4-target-word-row">
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                             <span class="part4-target-eng">${escapeHtml(targetItem.eng)}</span>
+                            ${renderPatternBadgeHtml(targetItem.pattern, 'is-part4')}
                             ${targetItem.type ? `<span class="type-badge">${escapeHtml(targetItem.type)}</span>` : ''}
                         </div>
                         <div style="display: flex; gap: 6px;">
@@ -6581,6 +6665,7 @@ function renderPhrasePreviewShell(items, stageKey) {
             <div class="phrase-pool-chip" data-phrase="${escapeHtml(it.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Bấm để nghe phát âm tiếng Anh">
                 <span>🔊</span>
                 <span class="chip-eng">${escapeHtml(it.eng)}</span>
+                ${renderPatternBadgeHtml(it.pattern, 'is-chip')}
                 <span class="chip-vie">— ${escapeHtml(it.vie)}</span>
                 ${it.starred ? '<span>⭐</span>' : ''}
             </div>

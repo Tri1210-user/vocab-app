@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.14.1">
+    <link rel="stylesheet" href="style.css?v=1.14.2">
 </head>
 <body>
     <!-- ========================================== -->
@@ -397,11 +397,11 @@
                 <div class="card-header flex-between">
                     <div>
                         <h4 class="card-title">🚀 Dán văn bản hàng loạt</h4>
-                        <p class="card-subtitle">Định dạng mỗi dòng một từ: <code>từ tiếng anh # loại từ # nghĩa tiếng việt</code></p>
+                        <p class="card-subtitle">Định dạng 4 cột: <code>từ/cụm # cấu trúc đi kèm # loại từ # nghĩa</code> (vẫn hỗ trợ kiểu cũ <code>từ # loại # nghĩa</code> hoặc <code>từ # + Ving # nghĩa</code>)</p>
                     </div>
                     <button type="button" class="btn btn-ghost btn-sm" onclick="closeCreateSetBulkDrawer()">✕ Đóng</button>
                 </div>
-                <textarea id="createSetBulkInput" rows="5" class="form-textarea" placeholder="Ví dụ:&#10;anticipate # v # dự đoán, lường trước&#10;efficient # adj # hiệu quả&#10;schedule # n # lịch trình"></textarea>
+                <textarea id="createSetBulkInput" rows="5" class="form-textarea" placeholder="Ví dụ (4 cột hoặc 3 cột):&#10;enjoy # + Ving # v # thích thú&#10;it might be a good idea to # + V # phr # nó có thể là một ý tưởng tốt để&#10;anticipate # v # dự đoán, lường trước"></textarea>
                 <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;">
                     <button type="button" class="btn btn-ghost btn-sm" onclick="closeCreateSetBulkDrawer()">Hủy</button>
                     <button type="button" class="btn btn-primary btn-sm" onclick="applyCreateSetBulkPaste()">+ Chèn vào danh sách thẻ</button>
@@ -600,18 +600,31 @@
                             <p class="card-subtitle">Nhập từng từ nhanh chóng để mở rộng bộ từ</p>
                         </div>
                         <form id="quickAddWordForm" onsubmit="handleQuickAddWord(event)">
-                            <div class="form-group">
-                                <label for="quickEng">Từ tiếng Anh <span class="required">*</span></label>
-                                <input type="text" id="quickEng" class="form-input" placeholder="Ví dụ: anticipate" required autocomplete="off">
+                            <div class="form-row">
+                                <div class="form-group" style="flex: 1.5;">
+                                    <label for="quickEng">Từ / Cụm tiếng Anh <span class="required">*</span></label>
+                                    <input type="text" id="quickEng" class="form-input" placeholder="Ví dụ: enjoy, comply with..." required autocomplete="off">
+                                </div>
+                                <div class="form-group" style="flex: 1;">
+                                    <label for="quickPattern">Cấu trúc đi kèm</label>
+                                    <input type="text" id="quickPattern" class="form-input" placeholder="+ V, + Ving, + to V..." autocomplete="off">
+                                    <div class="quick-type-mini-chips" style="margin-top: 4px;">
+                                        <span onclick="applyQuickInputChip('quickPattern', '+ V')">+ V</span>
+                                        <span onclick="applyQuickInputChip('quickPattern', '+ Ving')">+ Ving</span>
+                                        <span onclick="applyQuickInputChip('quickPattern', '+ to V')">+ to V</span>
+                                        <span onclick="applyQuickInputChip('quickPattern', '+ N')">+ N</span>
+                                        <span onclick="applyQuickInputChip('quickPattern', '+ sb/sth')">+ sb/sth</span>
+                                    </div>
+                                </div>
                             </div>
                             <div class="form-row">
                                 <div class="form-group" style="flex: 1;">
-                                    <label for="quickType">Loại từ</label>
-                                    <input type="text" id="quickType" class="form-input" placeholder="n, v, adj, adv...">
+                                    <label for="quickType">Loại từ / Dạng cụm</label>
+                                    <input type="text" id="quickType" class="form-input" placeholder="n, v, phr, col..." autocomplete="off">
                                 </div>
                                 <div class="form-group" style="flex: 2;">
                                     <label for="quickVie">Nghĩa tiếng Việt <span class="required">*</span></label>
-                                    <input type="text" id="quickVie" class="form-input" placeholder="Ví dụ: dự đoán, lường trước" required autocomplete="off">
+                                    <input type="text" id="quickVie" class="form-input" placeholder="Ví dụ: thích thú, tuân theo..." required autocomplete="off">
                                 </div>
                             </div>
                             <button type="submit" class="btn btn-primary" style="width: 100%;">
@@ -624,7 +637,7 @@
                     <div class="panel-card">
                         <div class="card-header">
                             <h3 class="card-title">📄 Nhập từ file .TXT</h3>
-                            <p class="card-subtitle">Định dạng file: <code>từ tiếng anh # loại từ # nghĩa tiếng việt</code></p>
+                            <p class="card-subtitle">Hỗ trợ <code>từ # cấu trúc # loại # nghĩa</code> hoặc <code>từ # loại # nghĩa</code></p>
                         </div>
 
                         <div class="upload-dropzone" id="fileDropZone">
@@ -634,7 +647,7 @@
                                 <div class="upload-text">
                                     <strong>Nhấp để chọn file .txt</strong> hoặc kéo thả file vào đây
                                 </div>
-                                <div class="upload-hint">Hỗ trợ mỗi dòng một từ với dấu <code>#</code> ngăn cách</div>
+                                <div class="upload-hint">Hỗ trợ 3 hoặc 4 cột ngăn cách bằng <code>#</code> (hoặc <code>+ Ving</code> ở cột giữa)</div>
                             </div>
                         </div>
 
@@ -655,11 +668,11 @@
                 <div class="panel-card" style="margin-top: 20px;">
                     <div class="card-header">
                         <h3 class="card-title">🚀 Nhập dữ liệu hàng loạt (Paste Text)</h3>
-                        <p class="card-subtitle">Dán danh sách từ của bạn vào khung bên dưới để nhập siêu tốc</p>
+                        <p class="card-subtitle">Định dạng 4 cột: <code>từ/cụm # cấu trúc đi kèm # loại từ # nghĩa</code> — vẫn tự nhận dạng kiểu cũ 3 cột</p>
                     </div>
 
                     <div class="form-group">
-                        <textarea id="bulkText" rows="6" class="form-textarea" placeholder="Ví dụ:&#10;alert # v # cảnh giác&#10;schedule # n # lịch trình&#10;efficient # adj # hiệu quả"></textarea>
+                        <textarea id="bulkText" rows="6" class="form-textarea" placeholder="Ví dụ:&#10;enjoy # + Ving # v # thích thú&#10;it might be a good idea to # + V # phr # nó có thể là một ý tưởng tốt để&#10;efficient # adj # hiệu quả"></textarea>
                     </div>
 
                     <div class="bulk-options-row">
@@ -699,7 +712,7 @@
                 <div class="search-filter-bar">
                     <div class="search-box">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                        <input type="text" id="wordSearchInput" placeholder="Tìm kiếm từ tiếng Anh hoặc tiếng Việt..." oninput="filterWordList()">
+                        <input type="text" id="wordSearchInput" placeholder="Tìm kiếm tiếng Anh, cấu trúc (+ Ving...) hoặc tiếng Việt..." oninput="filterWordList()">
                     </div>
                     <div class="btn-group">
                         <button id="listFilterStarredBtn" class="filter-chip" onclick="toggleListStarredFilter()" title="Lọc chỉ các từ có gắn dấu ⭐">
@@ -1040,12 +1053,24 @@
                 <button class="modal-close-btn" onclick="closeEditWordModal()">✕</button>
             </div>
             <div class="modal-body">
-                <div class="form-group">
-                    <label>Tiếng Anh:</label>
-                    <input type="text" id="editEng" class="form-input">
+                <div class="form-row">
+                    <div class="form-group" style="flex: 1.5;">
+                        <label>Tiếng Anh:</label>
+                        <input type="text" id="editEng" class="form-input">
+                    </div>
+                    <div class="form-group" style="flex: 1;">
+                        <label>Cấu trúc đi kèm:</label>
+                        <input type="text" id="editPattern" class="form-input" placeholder="+ V, + Ving, + to V...">
+                        <div class="quick-type-mini-chips" style="margin-top: 4px;">
+                            <span onclick="applyQuickInputChip('editPattern', '+ V')">+ V</span>
+                            <span onclick="applyQuickInputChip('editPattern', '+ Ving')">+ Ving</span>
+                            <span onclick="applyQuickInputChip('editPattern', '+ to V')">+ to V</span>
+                            <span onclick="applyQuickInputChip('editPattern', '+ N')">+ N</span>
+                        </div>
+                    </div>
                 </div>
                 <div class="form-group">
-                    <label>Loại từ (n, v, adj...):</label>
+                    <label>Loại từ / Dạng cụm (n, v, phr, col...):</label>
                     <input type="text" id="editType" class="form-input">
                 </div>
                 <div class="form-group">
@@ -1336,6 +1361,6 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="script.js?v=1.14.1"></script>
+    <script src="script.js?v=1.14.2"></script>
 </body>
 </html>

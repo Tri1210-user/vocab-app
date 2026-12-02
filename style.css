@@ -2510,8 +2510,9 @@ body {
 
 .create-word-card-inputs {
     display: flex;
-    gap: 16px;
+    gap: 12px;
     align-items: flex-start;
+    flex-wrap: wrap;
 }
 
 .create-input-group {
@@ -2521,16 +2522,23 @@ body {
 }
 
 .col-eng {
-    flex: 2.2;
+    flex: 2.1;
+    min-width: 170px;
+}
+
+.col-pattern {
+    flex: 1.35;
+    min-width: 150px;
 }
 
 .col-type {
-    flex: 1;
+    flex: 0.9;
     min-width: 110px;
 }
 
 .col-vie {
-    flex: 2.5;
+    flex: 2.2;
+    min-width: 170px;
 }
 
 .create-word-input {
@@ -2562,6 +2570,7 @@ body {
 
 .quick-type-mini-chips {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     margin-top: 2px;
 }
@@ -4448,6 +4457,63 @@ tr.row-selected .answer-input:not(:focus) {
 }
 @keyframes spin360 {
     to { transform: rotate(360deg); }
+}
+
+/* ==========================================================================
+   WORD / PHRASE FOLLOWING PATTERN BADGE (+ V, + Ving, + to V, + N...)
+   ========================================================================== */
+.word-pattern-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    margin-left: 6px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    background: rgba(99, 102, 241, 0.14);
+    color: #a5b4fc;
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    vertical-align: middle;
+    white-space: nowrap;
+}
+[data-theme="light"] .word-pattern-badge {
+    background: #eef2ff;
+    color: #4338ca;
+    border-color: rgba(99, 102, 241, 0.35);
+}
+.word-pattern-badge.is-part1 {
+    font-size: 14px;
+    padding: 5px 11px;
+    margin-left: 0;
+    border-radius: 8px;
+}
+.word-pattern-badge.is-part4 {
+    font-size: 13.5px;
+    padding: 3px 10px;
+    margin-left: 0;
+}
+.word-pattern-badge.is-focus {
+    font-size: 15px;
+    padding: 4px 11px;
+    margin-left: 8px;
+}
+.word-pattern-badge.is-chip {
+    font-size: 11px;
+    padding: 1px 6px;
+    margin-left: 2px;
+}
+
+@media (max-width: 768px) {
+    .create-word-card-inputs {
+        flex-direction: column;
+    }
+    .col-eng,
+    .col-pattern,
+    .col-type,
+    .col-vie {
+        width: 100%;
+    }
 }
 
 
