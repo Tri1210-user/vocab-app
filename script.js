@@ -5579,6 +5579,693 @@ const PART4_GRADING_SCHEMA = {
     required: ['score', 'toeic_band', 'verdict', 'used_target_phrase', 'criteria', 'corrected_sentence', 'native_suggestions', 'error_notes', 'overall_explanation_vi']
 };
 
+const PHRASE_AI_STORE_KEY = 'vocabmaster_phrase_ai_store_v1';
+const PHRASE_AI_BATCH_SIZE = 7;
+
+let part2State = {
+    contextKey: '',
+    deck: [],
+    currentIndex: 0,
+    userInput: '',
+    status: 'idle', // 'idle' | 'correct' | 'wrong' | 'revealed'
+    isCheckingAi: false,
+    isGenerating: false,
+    genProgressText: '',
+    genDone: 0,
+    genTotal: 0,
+    error: null,
+    errorStatus: null,
+    shuffled: false,
+    showViTranslation: true,
+    showTargetHint: false
+};
+
+let part3State = {
+    contextKey: '',
+    currentIndex: 0,
+    draftText: '',
+    showReference: false,
+    isGrading: false,
+    isGenerating: false,
+    genProgressText: '',
+    genDone: 0,
+    genTotal: 0,
+    error: null,
+    errorStatus: null
+};
+
+const PART2_BATCH_SCHEMA = {
+    type: 'object',
+    properties: {
+        items: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    eng: { type: 'string', description: 'Exact input target phrase echoed back for alignment' },
+                    sentenceBefore: { type: 'string', description: 'Text appearing BEFORE the single blank (empty string if blank begins sentence)' },
+                    sentenceAfter: { type: 'string', description: 'Text appearing AFTER the single blank (empty string if blank ends sentence)' },
+                    expectedAnswer: { type: 'string', description: 'Exact word(s) filling the blank cleanly (properly inflected for context, no brackets)' },
+                    acceptableAnswers: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: 'Valid lowercase/case/minor variants for instant offline checking'
+                    },
+                    sentenceVi: { type: 'string', description: 'Natural complete Vietnamese translation of the full English sentence' },
+                    grammarHint: { type: 'string', description: 'Concise Vietnamese explanation of tense, verb form, or collocation grammar' }
+                },
+                required: ['eng', 'sentenceBefore', 'sentenceAfter', 'expectedAnswer', 'acceptableAnswers', 'sentenceVi', 'grammarHint']
+            }
+        }
+    },
+    required: ['items']
+};
+
+const PART2_CHECK_SCHEMA = {
+    type: 'object',
+    properties: {
+        is_correct: { type: 'boolean', description: 'True if the learner answer fits the blank grammatically, idiomatically, and matches the target phrase meaning' },
+        ...PART4_GRADING_SCHEMA.properties
+    },
+    required: ['is_correct', ...PART4_GRADING_SCHEMA.required]
+};
+
+const PART3_BATCH_SCHEMA = {
+    type: 'object',
+    properties: {
+        items: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    eng: { type: 'string', description: 'Exact input target phrase echoed back for alignment' },
+                    promptVi: { type: 'string', description: 'Natural Vietnamese workplace/TOEIC sentence to translate into English using the target phrase' },
+                    targetTags: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: '2 to 4 hint chips: must include target English phrase plus 1-2 supporting English keywords'
+                    },
+                    referenceEn: { type: 'string', description: 'Natural native/TOEIC-grade English translation of promptVi using the target phrase' },
+                    grammarFocus: { type: 'string', description: 'Short 1-line Vietnamese note about the collocation structure or grammar pattern' }
+                },
+                required: ['eng', 'promptVi', 'targetTags', 'referenceEn', 'grammarFocus']
+            }
+        }
+    },
+    required: ['items']
+};
+
+// ==========================================================================
+// SHARED PHRASE AI CACHE & BATCH GENERATOR (PART 2 & PART 3)
+// ==========================================================================
+
+function getPhraseAiScopeKey(index = currentSetIndex) {
+    if (index === 'starred_phrase_hub') return 'starred_phrase_hub';
+    if (index === 'starred_hub') return 'starred_hub';
+    const set = appData[index];
+    if (set) return getSafeSetKey(set, index);
+    return `set_${index}`;
+}
+
+function createEmptyPhraseAiStageBucket() {
+    return { exercises: {}, attempts: {}, clearedAt: 0, attemptsClearedAt: 0 };
+}
+
+function loadPhraseAiStore() {
+    try {
+        const raw = localStorage.getItem(PHRASE_AI_STORE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === 'object' && parsed.sets && typeof parsed.sets === 'object') {
+            return {
+                updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+                sets: parsed.sets
+            };
+        }
+    } catch (e) {
+        console.warn('Could not load Phrase AI store:', e);
+    }
+    return { updatedAt: 0, sets: {} };
+}
+
+function hasPhraseAiStoreData(store) {
+    if (!store || !store.sets || typeof store.sets !== 'object') return false;
+    return Object.values(store.sets).some(scope => {
+        if (!scope || typeof scope !== 'object') return false;
+        return ['part2', 'part3'].some(st => {
+            const b = scope[st];
+            if (!b || typeof b !== 'object') return false;
+            return Object.keys(b.exercises || {}).length > 0 ||
+                   Object.keys(b.attempts || {}).length > 0 ||
+                   (b.clearedAt || 0) > 0 ||
+                   (b.attemptsClearedAt || 0) > 0;
+        });
+    });
+}
+
+function savePhraseAiStore(store, triggerSync = true) {
+    const cleanStore = {
+        updatedAt: typeof store?.updatedAt === 'number' ? store.updatedAt : Date.now(),
+        sets: (store && store.sets && typeof store.sets === 'object') ? store.sets : {}
+    };
+    try {
+        localStorage.setItem(PHRASE_AI_STORE_KEY, JSON.stringify(cleanStore));
+    } catch (e) {
+        console.warn('Could not save Phrase AI store:', e);
+    }
+    if (triggerSync && typeof triggerCloudSync === 'function') {
+        triggerCloudSync();
+    }
+}
+
+function getPhraseAiStageBucket(store, scopeKey, stageKey, create = false) {
+    if (!store.sets || typeof store.sets !== 'object') store.sets = {};
+    if (!store.sets[scopeKey] && create) {
+        store.sets[scopeKey] = {
+            part2: createEmptyPhraseAiStageBucket(),
+            part3: createEmptyPhraseAiStageBucket()
+        };
+    }
+    const scope = store.sets[scopeKey];
+    if (!scope) return null;
+    if (!scope[stageKey] && create) {
+        scope[stageKey] = createEmptyPhraseAiStageBucket();
+    }
+    const bucket = scope[stageKey];
+    if (!bucket) return null;
+    if (!bucket.exercises || typeof bucket.exercises !== 'object') bucket.exercises = {};
+    if (!bucket.attempts || typeof bucket.attempts !== 'object') bucket.attempts = {};
+    return bucket;
+}
+
+function getPhraseAiCachedExercise(index, stageKey, phraseEng) {
+    const key = normalizePhraseInput(phraseEng);
+    if (!key) return null;
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, false);
+    if (bucket && bucket.exercises[key]) {
+        return bucket.exercises[key];
+    }
+    // In Starred Hub, seamlessly reuse exercises already generated in original phrase sets
+    if (index === 'starred_phrase_hub') {
+        for (const [otherKey, otherScope] of Object.entries(store.sets || {})) {
+            if (otherKey === scopeKey || !otherScope || !otherScope[stageKey]) continue;
+            const candidate = otherScope[stageKey].exercises?.[key];
+            if (candidate) return candidate;
+        }
+    }
+    return null;
+}
+
+function savePhraseAiBatchExercises(index, stageKey, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, true);
+    const now = Date.now();
+    entries.forEach(entry => {
+        const key = normalizePhraseInput(entry?.eng);
+        if (!key) return;
+        bucket.exercises[key] = { ...entry, updatedAt: now };
+    });
+    store.updatedAt = now;
+    savePhraseAiStore(store, true);
+}
+
+function prunePhraseAiObsoleteExercises(index, stageKey, validItems) {
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, false);
+    if (!bucket) return;
+    const validSet = new Set((validItems || []).map(it => normalizePhraseInput(it.eng)).filter(Boolean));
+    let changed = false;
+    Object.keys(bucket.exercises || {}).forEach(k => {
+        if (!validSet.has(k)) {
+            delete bucket.exercises[k];
+            changed = true;
+        }
+    });
+    if (changed) {
+        store.updatedAt = Date.now();
+        savePhraseAiStore(store, true);
+    }
+}
+
+function getPhraseAiAttempt(index, stageKey, phraseEng) {
+    const key = normalizePhraseInput(phraseEng);
+    if (!key) return null;
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, false);
+    return bucket?.attempts?.[key] || null;
+}
+
+function savePhraseAiAttempt(index, stageKey, phraseEng, attemptEntry) {
+    const key = normalizePhraseInput(phraseEng);
+    if (!key) return;
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, true);
+    const now = Date.now();
+    bucket.attempts[key] = { ...attemptEntry, updatedAt: now };
+    store.updatedAt = now;
+    savePhraseAiStore(store, true);
+}
+
+function clearPhraseAiAttempts(index, stageKey) {
+    const store = loadPhraseAiStore();
+    const scopeKey = getPhraseAiScopeKey(index);
+    const bucket = getPhraseAiStageBucket(store, scopeKey, stageKey, true);
+    const now = Date.now();
+    bucket.attempts = {};
+    bucket.attemptsClearedAt = now;
+    store.updatedAt = now;
+    savePhraseAiStore(store, true);
+}
+
+function getPhraseAiCoverageStats(index, stageKey, items) {
+    const list = Array.isArray(items) ? items : [];
+    const cachedItems = [];
+    const missingItems = [];
+    list.forEach(item => {
+        const ex = getPhraseAiCachedExercise(index, stageKey, item.eng);
+        if (ex) cachedItems.push(item);
+        else missingItems.push(item);
+    });
+    return {
+        total: list.length,
+        cachedCount: cachedItems.length,
+        cachedItems,
+        missingItems
+    };
+}
+
+function mergeTimestampedEntryMap(localMap, cloudMap, minTimestamp = 0) {
+    const merged = {};
+    let changed = false;
+    const keys = new Set([...Object.keys(localMap || {}), ...Object.keys(cloudMap || {})]);
+    keys.forEach(k => {
+        const lv = localMap?.[k];
+        const cv = cloudMap?.[k];
+        const lTime = lv?.updatedAt || 0;
+        const cTime = cv?.updatedAt || 0;
+        if (cv && cTime >= minTimestamp && (!lv || cTime > lTime)) {
+            merged[k] = cv;
+            changed = true;
+        } else if (lv && lTime >= minTimestamp) {
+            merged[k] = lv;
+        } else if (lv && lTime < minTimestamp) {
+            changed = true;
+        }
+    });
+    return { merged, changed };
+}
+
+function mergeCloudPhraseAiStore(cloudStore) {
+    if (!cloudStore || !cloudStore.sets || typeof cloudStore.sets !== 'object') return false;
+    const localStore = loadPhraseAiStore();
+    let anyChanged = false;
+
+    Object.entries(cloudStore.sets).forEach(([scopeKey, cloudScope]) => {
+        if (!cloudScope || typeof cloudScope !== 'object') return;
+        ['part2', 'part3'].forEach(stageKey => {
+            const cBucket = cloudScope[stageKey];
+            if (!cBucket || typeof cBucket !== 'object') return;
+            const lBucket = getPhraseAiStageBucket(localStore, scopeKey, stageKey, true);
+
+            const maxExClear = Math.max(lBucket.clearedAt || 0, cBucket.clearedAt || 0);
+            if ((cBucket.clearedAt || 0) > (lBucket.clearedAt || 0)) {
+                lBucket.clearedAt = cBucket.clearedAt;
+                anyChanged = true;
+            }
+            const exRes = mergeTimestampedEntryMap(lBucket.exercises, cBucket.exercises, maxExClear);
+            lBucket.exercises = exRes.merged;
+            if (exRes.changed) anyChanged = true;
+
+            const maxAttClear = Math.max(lBucket.attemptsClearedAt || 0, cBucket.attemptsClearedAt || 0);
+            if ((cBucket.attemptsClearedAt || 0) > (lBucket.attemptsClearedAt || 0)) {
+                lBucket.attemptsClearedAt = cBucket.attemptsClearedAt;
+                anyChanged = true;
+            }
+            const attRes = mergeTimestampedEntryMap(lBucket.attempts, cBucket.attempts, maxAttClear);
+            lBucket.attempts = attRes.merged;
+            if (attRes.changed) anyChanged = true;
+        });
+    });
+
+    if (anyChanged) {
+        localStore.updatedAt = Math.max(localStore.updatedAt || 0, cloudStore.updatedAt || 0, Date.now());
+        savePhraseAiStore(localStore, false);
+        if ((currentPhraseStage === 'part2' || currentPhraseStage === 'part3') &&
+            document.getElementById('setPhraseAISection')?.classList?.contains('active')) {
+            renderPhraseAIWorkspace();
+        }
+    }
+    return anyChanged;
+}
+
+function sanitizePart2GeneratedEntry(batchItem, rawEntry, modelId) {
+    const stripBlanks = (s) => String(s || '').replace(/_{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+    const expected = stripBlanks(rawEntry?.expectedAnswer || batchItem.eng);
+    const before = stripBlanks(rawEntry?.sentenceBefore || '');
+    const after = stripBlanks(rawEntry?.sentenceAfter || '');
+    const rawAcceptable = Array.isArray(rawEntry?.acceptableAnswers) ? rawEntry.acceptableAnswers : [];
+    const acceptSet = new Set();
+    [expected, expected.toLowerCase(), batchItem.eng, ...rawAcceptable].forEach(cand => {
+        const norm = normalizePhraseInput(cand);
+        if (norm) acceptSet.add(norm);
+    });
+
+    return {
+        eng: batchItem.eng,
+        vie: batchItem.vie || '',
+        pattern: batchItem.pattern || '',
+        sentenceBefore: before,
+        sentenceAfter: after,
+        expectedAnswer: expected || batchItem.eng,
+        acceptableAnswers: Array.from(acceptSet),
+        sentenceVi: String(rawEntry?.sentenceVi || batchItem.vie || '').trim(),
+        grammarHint: String(rawEntry?.grammarHint || '').trim(),
+        model: modelId || null
+    };
+}
+
+function sanitizePart3GeneratedEntry(batchItem, rawEntry, modelId) {
+    const rawTags = Array.isArray(rawEntry?.targetTags) ? rawEntry.targetTags : [];
+    const seen = new Set();
+    const mergedTags = [];
+    const pushTag = (tag) => {
+        const clean = String(tag || '').trim();
+        if (!clean) return;
+        const norm = clean.toLowerCase();
+        if (seen.has(norm)) return;
+        seen.add(norm);
+        mergedTags.push(clean);
+    };
+    pushTag(batchItem.eng);
+    if (batchItem.pattern) pushTag(batchItem.pattern);
+    rawTags.forEach(pushTag);
+
+    return {
+        eng: batchItem.eng,
+        vie: batchItem.vie || '',
+        pattern: batchItem.pattern || '',
+        promptVi: String(rawEntry?.promptVi || batchItem.vie || '').trim(),
+        targetTags: mergedTags.slice(0, 5),
+        referenceEn: String(rawEntry?.referenceEn || '').trim(),
+        grammarFocus: String(rawEntry?.grammarFocus || '').trim(),
+        model: modelId || null
+    };
+}
+
+function matchBatchGeneratedItems(batchItems, generatedItems) {
+    const list = Array.isArray(generatedItems) ? generatedItems : [];
+    const byNorm = new Map();
+    list.forEach(item => {
+        const k = normalizePhraseInput(item?.eng);
+        if (k && !byNorm.has(k)) byNorm.set(k, item);
+    });
+
+    return batchItems.map((batchItem, idx) => {
+        const k = normalizePhraseInput(batchItem.eng);
+        if (byNorm.has(k)) return byNorm.get(k);
+        if (list.length === batchItems.length && list[idx]) return list[idx];
+        return null;
+    });
+}
+
+window.generatePhraseStageExercises = async function(stageKey, mode = 'missing', singleIndex = null) {
+    const isPart2 = stageKey === 'part2';
+    const state = isPart2 ? part2State : part3State;
+    if (state.isGenerating) return;
+
+    const items = getFilteredPhraseItems();
+    if (items.length === 0) {
+        showToast('📭 Bộ này chưa có cụm từ nào để AI tạo bài tập.');
+        return;
+    }
+
+    const { hasKey } = getGeminiSettings();
+    if (!hasKey) {
+        showToast('🔑 Vui lòng nhập Gemini API Key để AI tạo bộ đề & lưu Cache!');
+        openAiSettingsModal();
+        return;
+    }
+
+    let targetItems = [];
+    if (singleIndex !== null && singleIndex >= 0 && singleIndex < items.length) {
+        targetItems = [items[singleIndex]];
+    } else if (mode === 'all') {
+        targetItems = items.slice();
+    } else {
+        const stats = getPhraseAiCoverageStats(currentSetIndex, stageKey, items);
+        targetItems = stats.missingItems;
+        if (targetItems.length === 0) {
+            showToast(`✅ Toàn bộ ${items.length} cụm từ đều đã có Cache sẵn!`);
+            return;
+        }
+    }
+
+    const chunks = [];
+    for (let i = 0; i < targetItems.length; i += PHRASE_AI_BATCH_SIZE) {
+        chunks.push(targetItems.slice(i, i + PHRASE_AI_BATCH_SIZE));
+    }
+
+    state.isGenerating = true;
+    state.error = null;
+    state.errorStatus = null;
+    state.genTotal = targetItems.length;
+    state.genDone = 0;
+    state.genProgressText = `Đang chuẩn bị gửi ${chunks.length} đợt (${targetItems.length} cụm từ)...`;
+    renderPhraseAIWorkspace();
+
+    const sysInst = isPart2
+        ? `You are a TOEIC & business English curriculum author for Vietnamese learners.
+Generate 1 realistic contextual fill-in-the-blank sentence for EACH target phrase in the input list.
+Rules:
+1. Respond strictly in JSON matching the schema and echo each phrase's exact "eng" value so it matches the input list cleanly.
+2. Each sentence must have ONE single blank represented cleanly by splitting into "sentenceBefore", "expectedAnswer", and "sentenceAfter" (do NOT put "____" inside sentenceBefore/sentenceAfter).
+3. Inflect verbs/tenses naturally for context in "expectedAnswer", and include valid case/punctuation equivalents in "acceptableAnswers".
+4. If a phrase contains placeholder markers like "[N]", "[V]", or "[Ving]", replace the placeholder with a natural concrete English word inside the sentence (never output bracket placeholders in the sentence!) and reflect that exact concrete noun in "sentenceVi".
+5. Write "sentenceVi" and "grammarHint" in clear, natural Vietnamese.`
+        : `You are a TOEIC & business English translation coach for Vietnamese learners.
+Generate 1 practical Vietnamese translation prompt for EACH target phrase in the input list.
+Rules:
+1. Respond strictly in JSON matching the schema and echo each phrase's exact "eng" value.
+2. "promptVi" must be natural Vietnamese (workplace email, meeting, report, customer service, or everyday TOEIC scenario) whose natural English translation uses the target phrase and its grammatical pattern (if specified). Do NOT include English target words inside "promptVi".
+3. "targetTags" must include 2 to 4 hint chips: start with the exact target English phrase, optional pattern note, and 1-2 helpful supporting English keywords so learners don't get stuck on secondary nouns.
+4. "referenceEn" must be an accurate, natural TOEIC/native-grade English translation of "promptVi".
+5. Write "grammarFocus" concisely in Vietnamese.`;
+
+    let totalSaved = 0;
+    let lastModelUsed = null;
+    let lastFallbackFrom = null;
+
+    try {
+        for (let b = 0; b < chunks.length; b++) {
+            const batch = chunks[b];
+            state.genProgressText = `Đang tạo đợt ${b + 1}/${chunks.length} (đã xong ${totalSaved}/${targetItems.length} cụm)...`;
+            const subEl = document.getElementById('phraseBatchProgressSubtext');
+            if (subEl) subEl.textContent = state.genProgressText;
+
+            const phraseLines = batch.map((it, idx) => {
+                const pat = it.pattern ? ` | pattern: "${it.pattern}"` : '';
+                const typ = it.type ? ` (${it.type})` : '';
+                return `${idx + 1}. eng: "${it.eng}"${typ}${pat} | vie: "${it.vie || ''}"`;
+            }).join('\n');
+
+            const userPrompt = isPart2
+                ? `Generate contextual cloze exercises for these ${batch.length} English phrases:\n${phraseLines}`
+                : `Generate Vietnamese-to-English sentence translation prompts for these ${batch.length} English phrases:\n${phraseLines}`;
+
+            const res = await callGeminiInteraction({
+                input: userPrompt,
+                systemInstruction: sysInst,
+                responseSchema: isPart2 ? PART2_BATCH_SCHEMA : PART3_BATCH_SCHEMA,
+                thinkingLevel: 'low',
+                timeoutMs: 38000,
+                maxRetries: 1,
+                allowFallback: true,
+                onStatusUpdate: (info) => {
+                    const el = document.getElementById('phraseBatchProgressSubtext');
+                    if (!el || !info) return;
+                    if (info.phase === 'retry') {
+                        const mLabel = GEMINI_MODEL_LABELS[info.model] || info.model;
+                        el.textContent = `⏳ Đợt ${b + 1}/${chunks.length}: ${mLabel} đang bận, tự động thử lại lần ${info.attempt}...`;
+                    } else if (info.phase === 'fallback') {
+                        const fromLabel = GEMINI_MODEL_LABELS[info.fromModel] || info.fromModel;
+                        const toLabel = GEMINI_MODEL_LABELS[info.toModel] || info.toModel;
+                        el.textContent = `⚡ Đợt ${b + 1}/${chunks.length}: ${fromLabel} quá tải — tự động chuyển sang ${toLabel}...`;
+                    }
+                }
+            });
+
+            const parsed = res.parsedJson || safeParseAiJson(res.text);
+            if (!parsed || !Array.isArray(parsed.items)) {
+                throw new Error(`AI trả về dữ liệu đợt ${b + 1} chưa hợp lệ. Vui lòng thử lại.`);
+            }
+
+            const matched = matchBatchGeneratedItems(batch, parsed.items);
+            const entries = [];
+            batch.forEach((bItem, idx) => {
+                const rawGen = matched[idx];
+                if (!rawGen) return;
+                entries.push(
+                    isPart2
+                        ? sanitizePart2GeneratedEntry(bItem, rawGen, res.model)
+                        : sanitizePart3GeneratedEntry(bItem, rawGen, res.model)
+                );
+            });
+
+            if (entries.length > 0) {
+                savePhraseAiBatchExercises(currentSetIndex, stageKey, entries);
+                totalSaved += entries.length;
+                state.genDone = totalSaved;
+            }
+            lastModelUsed = res.model;
+            lastFallbackFrom = res.fallbackFrom || lastFallbackFrom;
+        }
+
+        if (mode === 'all') {
+            prunePhraseAiObsoleteExercises(currentSetIndex, stageKey, items);
+            clearPhraseAiAttempts(currentSetIndex, stageKey);
+        }
+
+        state.isGenerating = false;
+        state.genProgressText = '';
+
+        if (isPart2) {
+            buildPart2Deck(items, true);
+        } else {
+            ensurePart3Session(items, true);
+        }
+        renderPhraseAIWorkspace();
+
+        const extraNote = (lastFallbackFrom && lastModelUsed && lastFallbackFrom !== lastModelUsed)
+            ? ` (tự chuyển sang ${GEMINI_MODEL_LABELS[lastModelUsed] || lastModelUsed})`
+            : '';
+        showToast(`🎉 Đã tạo & lưu Cache ${totalSaved}/${targetItems.length} bài tập ${isPart2 ? 'Phần 2' : 'Phần 3'}${extraNote}!`);
+    } catch (err) {
+        state.isGenerating = false;
+        state.genProgressText = '';
+        state.error = err.message || 'Lỗi khi gọi Gemini API tạo bộ đề.';
+        state.errorStatus = err.status || null;
+        if (isPart2 && totalSaved > 0) buildPart2Deck(items, false);
+        renderPhraseAIWorkspace();
+        if (totalSaved > 0) {
+            showToast(`⚠️ Đã lưu được ${totalSaved} cụm trước khi gián đoạn — bạn có thể bấm tiếp tục sinh phần còn lại.`);
+        }
+    }
+};
+
+function renderAiErrorPanelHtml({ error, errorStatus, retryOnClick, retryLabel, switchFnName }) {
+    const { model: curModel } = getGeminiSettings();
+    const isCapacityErr = errorStatus === 503 || errorStatus === 429 ||
+        /quá tải|overloaded|unavailable|503|429/i.test(error || '');
+    const showAltFlashBtn = isCapacityErr && curModel !== 'gemini-3.8-flash';
+    const showLiteBtn = isCapacityErr && curModel !== 'gemini-3.5-flash-lite';
+    const safeSwitch = switchFnName || 'switchPhraseModelAndRetry';
+
+    return `
+        <div class="ai-error-box">
+            <strong style="display:block; margin-bottom:6px;">⚠️ Không thể kết nối Gemini AI lúc này</strong>
+            <div style="font-size: 13px; line-height: 1.5; margin-bottom: 12px;">${escapeHtml(error || '')}</div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="openAiSettingsModal()">🔑 Kiểm tra API Key / Model</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="${retryOnClick}">🔄 ${escapeHtml(retryLabel || 'Thử lại ngay')}</button>
+                ${showAltFlashBtn ? `<button type="button" class="btn btn-outline btn-sm" onclick="${safeSwitch}('gemini-3.8-flash')">⚡ Đổi sang Gemini 3.8 Flash &amp; Thử lại</button>` : ''}
+                ${showLiteBtn ? `<button type="button" class="btn btn-outline btn-sm" onclick="${safeSwitch}('gemini-3.5-flash-lite')">⚡ Đổi sang Gemini 3.5 Flash-Lite &amp; Thử lại</button>` : ''}
+            </div>
+        </div>
+    `;
+}
+
+function renderPhraseAiBatchSetupCardHtml(stageKey, items, stats, state) {
+    const isPart2 = stageKey === 'part2';
+    const stageTitle = isPart2
+        ? 'Phần 2: Điền Cụm Từ Vào Ngữ Cảnh (Contextual Cloze Test)'
+        : 'Phần 3: Luyện Dịch & Viết Câu Hoàn Chỉnh (Sentence Translation)';
+    const stageBadge = isPart2
+        ? 'AI sinh câu ngữ cảnh • Lưu Cache'
+        : 'AI sinh câu tiếng Việt • Chấm chuẩn TOEIC';
+    const stageDesc = isPart2
+        ? 'AI sẽ viết sẵn các câu công sở/TOEIC tự nhiên chứa từng cụm từ với 1 chỗ trống để bạn luyện chia thì và điền ngữ cảnh. Dữ liệu được <strong>lưu Cache (Local &amp; Cloud Sync)</strong> — luyện lại không tốn API!'
+        : 'AI sẽ tạo sẵn câu tiếng Việt tự nhiên kèm thẻ gợi ý từ khóa &amp; cấu trúc cho từng cụm từ. Dữ liệu được <strong>lưu Cache lâu dài</strong> để bạn luyện dịch nhiều lần với Đậu TOEIC AI Grader.';
+
+    const { hasKey, modelLabel } = getGeminiSettings();
+    const isHub = isVirtualHubIndex(currentSetIndex);
+    const pct = state.genTotal > 0 ? Math.min(100, Math.round((state.genDone / state.genTotal) * 100)) : 0;
+
+    if (state.isGenerating) {
+        return `
+            <div class="ai-loading-card phase3-gen-loading-card">
+                <div class="ai-spinner"></div>
+                <strong style="font-size: 16px; color: var(--text-main);">⏳ AI đang tạo bộ câu hỏi ${isPart2 ? 'Phần 2' : 'Phần 3'} &amp; lưu Cache...</strong>
+                <div id="phraseBatchProgressSubtext" style="font-size: 13px; color: var(--text-muted); margin-top: 4px;">
+                    ${escapeHtml(state.genProgressText || 'Đang kết nối Gemini AI...')}
+                </div>
+                <div class="phase3-progress-track">
+                    <div class="phase3-progress-fill" style="width: ${pct}%"></div>
+                </div>
+                <div style="font-size: 12px; color: var(--text-muted);">
+                    Đã lưu an toàn: <strong>${state.genDone} / ${state.genTotal}</strong> cụm (${PHRASE_AI_BATCH_SIZE} cụm mỗi đợt • tự động giữ kết quả từng đợt).
+                </div>
+            </div>
+        `;
+    }
+
+    const errHtml = state.error ? renderAiErrorPanelHtml({
+        error: state.error,
+        errorStatus: state.errorStatus,
+        retryOnClick: `generatePhraseStageExercises('${stageKey}', 'missing')`,
+        retryLabel: 'Thử sinh tiếp phần còn thiếu',
+        switchFnName: isPart2 ? 'switchPart2GenModelAndRetry' : 'switchPart3GenModelAndRetry'
+    }) : '';
+
+    return `
+        <div class="stage-overview-card phase3-setup-card">
+            <div class="stage-card-top">
+                <h3 class="stage-card-title">${stageTitle}</h3>
+                <span class="stage-phase-pill">${stageBadge}</span>
+            </div>
+            <p class="phase3-setup-desc">${stageDesc}</p>
+
+            ${errHtml}
+
+            <div class="phase3-setup-stats-row">
+                <div class="phrase-stat-pill">📚 Tổng số cụm: <strong>${stats.total}</strong></div>
+                <div class="phrase-stat-pill">💾 Đã lưu Cache: <strong>${stats.cachedCount} / ${stats.total}</strong></div>
+                <div class="phrase-stat-pill">📦 Chia đợt tự động: <strong>${PHRASE_AI_BATCH_SIZE} cụm/lần</strong></div>
+                ${hasKey
+                    ? `<button type="button" class="btn btn-secondary btn-sm" onclick="openAiSettingsModal()">⚡ ${escapeHtml(modelLabel)}</button>`
+                    : `<button type="button" class="btn btn-outline btn-sm" onclick="openAiSettingsModal()">🔑 Cài đặt Gemini API Key</button>`}
+            </div>
+
+            <div class="phase3-setup-cta-row">
+                <button type="button" id="${isPart2 ? 'btnGenPart2AI' : 'btnGenPart3AI'}" class="btn btn-primary" onclick="generatePhraseStageExercises('${stageKey}', 'missing')">
+                    ✨ ${isPart2 ? 'Sinh bộ câu hỏi AI &amp; Lưu Cache' : 'Sinh đề dịch AI &amp; Lưu Cache'} (${stats.missingItems.length > 0 ? stats.missingItems.length : stats.total} cụm)
+                </button>
+                ${!isHub ? `<button type="button" class="btn btn-ghost btn-sm" onclick="switchSetTab('manage')">✏️ Chỉnh sửa danh sách cụm từ</button>` : ''}
+            </div>
+        </div>
+        ${renderPhraseCatalogPanel()}
+    `;
+}
+
+window.switchPart2GenModelAndRetry = function(modelId) {
+    const { apiKey } = getGeminiSettings();
+    saveGeminiSettings(apiKey, normalizeGeminiModel(modelId));
+    showToast(`⚡ Đã chuyển sang ${GEMINI_MODEL_LABELS[normalizeGeminiModel(modelId)] || modelId} — đang sinh tiếp...`);
+    return generatePhraseStageExercises('part2', 'missing');
+};
+
+window.switchPart3GenModelAndRetry = function(modelId) {
+    const { apiKey } = getGeminiSettings();
+    saveGeminiSettings(apiKey, normalizeGeminiModel(modelId));
+    showToast(`⚡ Đã chuyển sang ${GEMINI_MODEL_LABELS[normalizeGeminiModel(modelId)] || modelId} — đang sinh tiếp...`);
+    return generatePhraseStageExercises('part3', 'missing');
+};
+
 function normalizePhraseInput(str) {
     if (!str) return '';
     return String(str)
@@ -6311,6 +6998,81 @@ function buildPhraseCatalogContext() {
                 if (st === 'correct') return { badgeText: '✓ Đúng', badgeClass: 'cat-done', category: 'done' };
                 if (st === 'wrong') return { badgeText: '! Cần ôn', badgeClass: 'cat-warn', category: 'wrong' };
                 return { badgeText: 'Chưa làm', badgeClass: 'cat-todo', category: 'todo' };
+            }
+        };
+    }
+
+    if (currentPhraseStage === 'part2') {
+        const items = (part2State.deck && part2State.deck.length > 0) ? part2State.deck : getFilteredPhraseItems();
+        let doneCount = 0;
+        items.forEach(it => {
+            const att = getPhraseAiAttempt(currentSetIndex, 'part2', it.eng);
+            if (att && att.status === 'correct') doneCount++;
+        });
+        return {
+            stage: 'part2',
+            title: 'Mục lục cụm từ',
+            total: items.length,
+            doneCount,
+            items,
+            currentIndex: part2State.currentIndex,
+            selectFn: 'jumpToPart2Card',
+            filters: [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'todo', label: 'Chưa làm' },
+                { id: 'wrong', label: 'Cần ôn (!)' }
+            ],
+            getItemMeta: (item) => {
+                const ex = getPhraseAiCachedExercise(currentSetIndex, 'part2', item.eng);
+                const att = getPhraseAiAttempt(currentSetIndex, 'part2', item.eng);
+                if (att && att.status === 'correct') {
+                    return { badgeText: '✓ Đúng', badgeClass: 'cat-done', category: 'done' };
+                }
+                if (att && (att.status === 'wrong' || att.status === 'revealed')) {
+                    return {
+                        badgeText: att.status === 'revealed' ? '💡 Đã xem' : '! Cần ôn',
+                        badgeClass: 'cat-warn',
+                        category: 'wrong'
+                    };
+                }
+                if (!ex) {
+                    return { badgeText: 'Chưa tạo AI', badgeClass: 'cat-todo', category: 'todo' };
+                }
+                return { badgeText: 'Sẵn sàng', badgeClass: 'cat-todo', category: 'todo' };
+            }
+        };
+    }
+
+    if (currentPhraseStage === 'part3') {
+        const items = getFilteredPhraseItems();
+        const doneCount = items.filter(it => {
+            const att = getPhraseAiAttempt(currentSetIndex, 'part3', it.eng);
+            return Boolean(att && att.feedback);
+        }).length;
+        return {
+            stage: 'part3',
+            title: 'Mục lục cụm từ',
+            total: items.length,
+            doneCount,
+            items,
+            currentIndex: part3State.currentIndex,
+            selectFn: 'selectPart3Phrase',
+            filters: [
+                { id: 'all', label: 'Tất cả' },
+                { id: 'todo', label: 'Chưa dịch' },
+                { id: 'done', label: 'Đã chấm ⭐' }
+            ],
+            getItemMeta: (item) => {
+                const att = getPhraseAiAttempt(currentSetIndex, 'part3', item.eng);
+                if (att && att.feedback) {
+                    const s = clampCriterionScore(att.feedback.score, 0);
+                    return { badgeText: `${s} ⭐`, badgeClass: 'cat-done', category: 'done' };
+                }
+                const ex = getPhraseAiCachedExercise(currentSetIndex, 'part3', item.eng);
+                if (!ex) {
+                    return { badgeText: 'Chưa tạo AI', badgeClass: 'cat-todo', category: 'todo' };
+                }
+                return { badgeText: 'Chưa dịch', badgeClass: 'cat-todo', category: 'todo' };
             }
         };
     }
@@ -7091,94 +7853,997 @@ function renderPart4Workspace(items) {
 }
 
 // ==========================================================================
-// STAGE 2/3 PREVIEW SHELL + ROUTER
+// PART 2 ENGINE: CONTEXTUAL CLOZE TEST (AI GENERATED + CACHED)
 // ==========================================================================
 
-function renderPhrasePreviewShell(items, stageKey) {
+function buildPart2FullSentence(ex, overrideAnswer = null) {
+    if (!ex) return '';
+    const mid = (overrideAnswer !== null ? String(overrideAnswer) : String(ex.expectedAnswer || '')).trim();
+    return [ex.sentenceBefore, mid, ex.sentenceAfter]
+        .map(s => (s || '').trim())
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\s+([,.;:!?])/g, '$1')
+        .trim();
+}
+
+function buildPart2Deck(items, forceReset = false, customDeck = null) {
+    let deck = Array.isArray(customDeck) ? customDeck.slice() : (items || []).slice();
+    if (!customDeck && part2State.shuffled) {
+        for (let i = deck.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [deck[i], deck[j]] = [deck[j], deck[i]];
+        }
+    }
+
+    let nextIdx = part2State.currentIndex;
+    if (forceReset || nextIdx < 0 || nextIdx >= deck.length) {
+        const firstReady = deck.findIndex(it => Boolean(getPhraseAiCachedExercise(currentSetIndex, 'part2', it.eng)));
+        nextIdx = firstReady >= 0 ? firstReady : 0;
+    }
+
+    part2State.deck = deck;
+    part2State.currentIndex = nextIdx;
+    part2State.error = null;
+    part2State.errorStatus = null;
+    part2State.isCheckingAi = false;
+    part2State.showTargetHint = false;
+
+    const activeCard = deck[nextIdx];
+    const savedAtt = activeCard ? getPhraseAiAttempt(currentSetIndex, 'part2', activeCard.eng) : null;
+    part2State.userInput = savedAtt ? (savedAtt.userInput || '') : '';
+    part2State.status = savedAtt ? (savedAtt.status || 'idle') : 'idle';
+}
+
+function ensurePart2Session(items, forceReset = false) {
+    const contextKey = `${currentSetIndex}::${currentPhraseFilter}::${items.map(i => `${i.wordIndex}:${i.eng}:${i.pattern || ''}:${i.vie}`).join('|')}`;
+    if (!forceReset && part2State.contextKey === contextKey && part2State.deck.length > 0) {
+        if (part2State.currentIndex >= part2State.deck.length) part2State.currentIndex = 0;
+        return;
+    }
+    part2State.contextKey = contextKey;
+    buildPart2Deck(items, true);
+}
+
+window.jumpToPart2Card = function(idx) {
+    const items = getFilteredPhraseItems();
+    ensurePart2Session(items);
+    const deck = part2State.deck || [];
+    if (idx < 0 || idx >= deck.length) return;
+    part2State.currentIndex = idx;
+    part2State.error = null;
+    part2State.errorStatus = null;
+    part2State.isCheckingAi = false;
+    part2State.showTargetHint = false;
+
+    const card = deck[idx];
+    const savedAtt = card ? getPhraseAiAttempt(currentSetIndex, 'part2', card.eng) : null;
+    part2State.userInput = savedAtt ? (savedAtt.userInput || '') : '';
+    part2State.status = savedAtt ? (savedAtt.status || 'idle') : 'idle';
+
+    renderPhraseAIWorkspace();
+    document.getElementById('phraseAiWorkspace')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => document.getElementById('part2ClozeInput')?.focus?.(), 20);
+};
+
+window.prevPart2Card = function() {
+    const len = part2State.deck.length;
+    if (len === 0) return;
+    jumpToPart2Card(part2State.currentIndex > 0 ? part2State.currentIndex - 1 : len - 1);
+};
+
+window.nextPart2Card = function() {
+    const len = part2State.deck.length;
+    if (len === 0) return;
+    jumpToPart2Card((part2State.currentIndex + 1) % len);
+};
+
+window.randomPart2Card = function() {
+    const len = part2State.deck.length;
+    if (len <= 1) return;
+    let randIdx = Math.floor(Math.random() * len);
+    if (randIdx === part2State.currentIndex) randIdx = (randIdx + 1) % len;
+    jumpToPart2Card(randIdx);
+};
+
+window.togglePart2Shuffle = function() {
+    part2State.shuffled = !part2State.shuffled;
+    const items = getFilteredPhraseItems();
+    buildPart2Deck(items, true);
+    renderPhraseAIWorkspace();
+    showToast(part2State.shuffled ? '🔀 Đã bật chế độ trộn thứ tự câu Part 2.' : '📋 Đã sắp xếp lại theo thứ tự gốc.');
+};
+
+window.togglePart2ViTranslation = function() {
+    part2State.showViTranslation = !part2State.showViTranslation;
+    renderPhraseAIWorkspace();
+};
+
+window.togglePart2TargetHint = function() {
+    part2State.showTargetHint = !part2State.showTargetHint;
+    renderPhraseAIWorkspace();
+};
+
+window.resetPart2Session = function() {
+    clearPhraseAiAttempts(currentSetIndex, 'part2');
+    const items = getFilteredPhraseItems();
+    buildPart2Deck(items, true);
+    renderPhraseAIWorkspace();
+    showToast('🔄 Đã đặt lại trạng thái làm bài Phần 2 (dữ liệu câu AI Cache vẫn giữ nguyên).');
+    setTimeout(() => document.getElementById('part2ClozeInput')?.focus?.(), 20);
+};
+
+window.handlePart2Input = function(val) {
+    part2State.userInput = val;
+    if (part2State.status !== 'idle') {
+        part2State.status = 'idle';
+    }
+};
+
+window.handlePart2Keydown = function(event) {
+    if (!event) return;
+    const card = part2State.deck[part2State.currentIndex];
+    const ex = card ? getPhraseAiCachedExercise(currentSetIndex, 'part2', card.eng) : null;
+
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        submitPart2Answer();
+    } else if (event.key === 'F2') {
+        event.preventDefault();
+        revealPart2Answer();
+    } else if (event.key === 'Tab') {
+        event.preventDefault();
+        const speakTxt = ex ? buildPart2FullSentence(ex) : card?.eng;
+        if (speakTxt) speakWord(speakTxt, 'en-US');
+    } else if (event.altKey && (event.key === 's' || event.key === 'S')) {
+        event.preventDefault();
+        if (card) {
+            togglePhraseStudyStar(card.wordIndex, () => {
+                renderPhraseAIBanner();
+                renderPhraseAIWorkspace();
+            });
+        }
+    }
+};
+
+window.revealPart2Answer = function() {
+    const card = part2State.deck[part2State.currentIndex];
+    if (!card) return;
+    const ex = getPhraseAiCachedExercise(currentSetIndex, 'part2', card.eng);
+    if (!ex) return;
+
+    part2State.status = 'revealed';
+    part2State.error = null;
+    savePhraseAiAttempt(currentSetIndex, 'part2', card.eng, {
+        userInput: part2State.userInput || '',
+        status: 'revealed',
+        feedback: null,
+        model: null,
+        fallbackFrom: null,
+        latencyMs: 0
+    });
+
+    const fullSent = buildPart2FullSentence(ex);
+    if (fullSent && isAutoSpeakEnabled) {
+        speakWord(fullSent, 'en-US');
+    }
+    renderPhraseAIWorkspace();
+    setTimeout(() => document.getElementById('part2NextBtn')?.focus?.(), 20);
+};
+
+async function evaluatePart2WithAI(card, ex, rawVal) {
+    const { hasKey } = getGeminiSettings();
+    if (!hasKey) return false;
+
+    part2State.isCheckingAi = true;
+    part2State.error = null;
+    part2State.errorStatus = null;
+    renderPhraseAIWorkspace();
+
+    const userFullSent = buildPart2FullSentence(ex, rawVal);
+    const patternNote = card.pattern ? `\nExpected following pattern: "${card.pattern}"` : '';
+
+    const systemInstruction = `You are a friendly, precise TOEIC & English grammar tutor for Vietnamese learners.
+A learner filled a contextual blank in a sentence. Decide whether their fill is grammatically, tense-wise, and semantically acceptable ("is_correct": true or false) while reflecting the target phrase "${card.eng}".
+Be fair: if the learner wrote a natural valid inflection or replaced a [N] noun slot sensibly matching the context, mark is_correct = true and praise them. If tense, agreement, preposition, or collocation is wrong, mark is_correct = false and explain concisely in Vietnamese.
+Respond strictly in JSON matching the requested schema. Write verdict, error reasons, and overall_explanation_vi in natural Vietnamese.`;
+
+    const prompt = `Target phrase: "${card.eng}" (meaning: "${card.vie}")${patternNote}
+Sentence template: "${ex.sentenceBefore} ____ ${ex.sentenceAfter}"
+Vietnamese sentence meaning: "${ex.sentenceVi}"
+Standard expected answer for the blank: "${ex.expectedAnswer}"
+Learner filled the blank with: "${rawVal}"
+Complete sentence with learner answer: "${userFullSent}"`;
+
+    try {
+        const res = await callGeminiInteraction({
+            input: prompt,
+            systemInstruction,
+            responseSchema: PART2_CHECK_SCHEMA,
+            thinkingLevel: 'low',
+            timeoutMs: 22000,
+            maxRetries: 1,
+            allowFallback: true,
+            onStatusUpdate: (info) => {
+                const subEl = document.getElementById('part2LoadingSubtext');
+                if (!subEl || !info) return;
+                if (info.phase === 'retry') {
+                    const mLabel = GEMINI_MODEL_LABELS[info.model] || info.model;
+                    subEl.textContent = `⏳ ${mLabel} đang bận, thử lại lần ${info.attempt}...`;
+                } else if (info.phase === 'fallback') {
+                    const fromLabel = GEMINI_MODEL_LABELS[info.fromModel] || info.fromModel;
+                    const toLabel = GEMINI_MODEL_LABELS[info.toModel] || info.toModel;
+                    subEl.textContent = `⚡ ${fromLabel} quá tải — tự chuyển sang ${toLabel}...`;
+                }
+            }
+        });
+
+        const parsed = res.parsedJson || safeParseAiJson(res.text);
+        if (!parsed || typeof parsed !== 'object') {
+            throw new Error('AI trả về định dạng chưa hợp lệ.');
+        }
+
+        const isCorrect = Boolean(parsed.is_correct);
+        const finalStatus = isCorrect ? 'correct' : 'wrong';
+
+        savePhraseAiAttempt(currentSetIndex, 'part2', card.eng, {
+            userInput: rawVal,
+            status: finalStatus,
+            feedback: parsed,
+            model: res.model,
+            fallbackFrom: res.fallbackFrom || null,
+            latencyMs: res.latencyMs
+        });
+
+        part2State.isCheckingAi = false;
+        part2State.status = finalStatus;
+        renderPhraseAIWorkspace();
+
+        if (isCorrect && isAutoSpeakEnabled) {
+            speakWord(userFullSent, 'en-US');
+        }
+        if (res.fallbackFrom && res.fallbackFrom !== res.model) {
+            const fromLabel = GEMINI_MODEL_LABELS[res.fallbackFrom] || res.fallbackFrom;
+            const toLabel = GEMINI_MODEL_LABELS[res.model] || res.model;
+            showToast(`⚡ ${fromLabel} quá tải — AI đã chấm bằng ${toLabel}!`);
+        }
+        setTimeout(() => document.getElementById('part2NextBtn')?.focus?.(), 20);
+        return true;
+    } catch (err) {
+        part2State.isCheckingAi = false;
+        part2State.status = 'wrong';
+        part2State.error = err.message || 'Lỗi khi gọi Gemini AI chấm Part 2.';
+        part2State.errorStatus = err.status || null;
+        renderPhraseAIWorkspace();
+        return false;
+    }
+}
+
+window.submitPart2Answer = async function(forceAi = false) {
+    if (part2State.isCheckingAi || part2State.isGenerating) return;
+    const card = part2State.deck[part2State.currentIndex];
+    if (!card) return;
+    const ex = getPhraseAiCachedExercise(currentSetIndex, 'part2', card.eng);
+    if (!ex) return;
+
+    if (!forceAi && part2State.status !== 'idle') {
+        nextPart2Card();
+        return;
+    }
+
+    const inputEl = document.getElementById('part2ClozeInput');
+    const rawVal = String(inputEl ? inputEl.value : part2State.userInput || '').trim();
+    const normUser = normalizePhraseInput(rawVal);
+
+    if (!normUser) {
+        showToast('✍️ Hãy điền cụm từ vào chỗ trống trước khi kiểm tra (hoặc nhấn F2 xem đáp án).');
+        if (inputEl) inputEl.focus?.();
+        return;
+    }
+
+    part2State.userInput = rawVal;
+    const validSet = new Set(
+        [ex.expectedAnswer, ...(ex.acceptableAnswers || [])]
+            .map(normalizePhraseInput)
+            .filter(Boolean)
+    );
+
+    if (!forceAi && validSet.has(normUser)) {
+        part2State.status = 'correct';
+        part2State.error = null;
+        savePhraseAiAttempt(currentSetIndex, 'part2', card.eng, {
+            userInput: rawVal,
+            status: 'correct',
+            feedback: null,
+            model: null,
+            fallbackFrom: null,
+            latencyMs: 0
+        });
+        const fullSent = buildPart2FullSentence(ex);
+        if (fullSent && isAutoSpeakEnabled) {
+            speakWord(fullSent, 'en-US');
+        }
+        renderPhraseAIWorkspace();
+        setTimeout(() => document.getElementById('part2NextBtn')?.focus?.(), 20);
+        return;
+    }
+
+    const { hasKey } = getGeminiSettings();
+    if (hasKey) {
+        await evaluatePart2WithAI(card, ex, rawVal);
+    } else {
+        if (forceAi) {
+            showToast('🔑 Vui lòng nhập Gemini API Key để AI chấm biến thể ngữ pháp!');
+            openAiSettingsModal();
+            return;
+        }
+        part2State.status = 'wrong';
+        part2State.error = null;
+        savePhraseAiAttempt(currentSetIndex, 'part2', card.eng, {
+            userInput: rawVal,
+            status: 'wrong',
+            feedback: null,
+            model: null,
+            fallbackFrom: null,
+            latencyMs: 0
+        });
+        renderPhraseAIWorkspace();
+        setTimeout(() => document.getElementById('part2NextBtn')?.focus?.(), 20);
+    }
+};
+
+window.switchPart2CheckModelAndRetry = function(modelId) {
+    const { apiKey } = getGeminiSettings();
+    const targetModel = normalizeGeminiModel(modelId);
+    saveGeminiSettings(apiKey, targetModel);
+    showToast(`⚡ Đã chuyển sang ${GEMINI_MODEL_LABELS[targetModel] || targetModel} — đang kiểm tra lại...`);
+    return submitPart2Answer(true);
+};
+
+function renderPart2Workspace(items) {
     const workspace = document.getElementById('phraseAiWorkspace');
     if (!workspace) return;
-    const { hasKey, modelLabel } = getGeminiSettings();
-    const sampleItem = items[0] || { eng: 'get promoted', vie: 'được thăng chức', type: 'v' };
 
-    const stageSpecs = {
-        part2: {
-            title: 'Phần 2: Điền Cụm Từ Vào Ngữ Cảnh (Contextual Cloze Test)',
-            phaseBadge: 'Sẽ kích hoạt ở Giai đoạn 3 • AI sinh câu & Lưu Cache',
-            desc: 'AI dựa vào danh sách cụm từ bạn đã nhập để tự động tạo các câu ngữ cảnh TOEIC / công sở hoàn chỉnh có chỗ trống, sau đó lưu Cache vào học phần để bạn làm lại siêu nhanh không cần tạo lại.',
-            promptLabel: 'Mô phỏng câu ngữ cảnh do AI sinh:',
-            promptHtml: `"After working hard on the project, she expects to <strong>______________</strong> next quarter." <span style="color: var(--text-muted);">(${escapeHtml(sampleItem.vie || 'được thăng chức')})</span>`,
-            nextPhaseNote: 'Giai đoạn 3 sẽ thêm nút "✨ Sinh bộ câu hỏi AI & Lưu Cache" + AI kiểm tra chia thì và giải thích.'
-        },
-        part3: {
-            title: 'Phần 3: Luyện Dịch & Viết Câu Hoàn Chỉnh (Sentence Translation)',
-            phaseBadge: 'Sẽ kích hoạt ở Giai đoạn 3 • AI sinh đề Việt & Chấm lỗi',
-            desc: 'AI tạo sẵn câu tiếng Việt chứa ngữ cảnh tự nhiên kèm Tag từ khóa mục tiêu. Bạn viết câu tiếng Anh hoàn chỉnh để AI chấm điểm và chỉ ra từng lỗi ngữ pháp.',
-            promptLabel: 'Mô phỏng đề bài dịch câu do AI sinh:',
-            promptHtml: `Dịch câu sang tiếng Anh sử dụng cụm <span class="badge badge-info">${escapeHtml(sampleItem.eng)}</span>:<br><em>"Chúng tôi hy vọng bạn sẽ sớm ${escapeHtml(sampleItem.vie || 'được thăng chức')} trong năm nay."</em>`,
-            nextPhaseNote: 'Giai đoạn 3 sẽ mở khóa giao diện làm bài tuần tự, lưu lịch sử điểm & bảng nhận xét AI tức thì.'
-        }
-    };
+    if (items.length === 0) {
+        workspace.innerHTML = renderEmptyPhraseStateHtml();
+        return;
+    }
 
-    const spec = stageSpecs[stageKey] || stageSpecs.part2;
-    const isHub = isVirtualHubIndex(currentSetIndex);
+    const stats = getPhraseAiCoverageStats(currentSetIndex, 'part2', items);
+    if (part2State.isGenerating || stats.cachedCount === 0) {
+        workspace.innerHTML = renderPhraseAiBatchSetupCardHtml('part2', items, stats, part2State);
+        return;
+    }
 
-    const poolChipsHtml = items.length > 0
-        ? items.slice(0, 24).map(it => `
-            <div class="phrase-pool-chip" data-phrase="${escapeHtml(it.eng)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Bấm để nghe phát âm tiếng Anh">
-                <span>🔊</span>
-                <span class="chip-eng">${escapeHtml(it.eng)}</span>
-                ${renderPatternBadgeHtml(it.pattern, 'is-chip')}
-                <span class="chip-vie">— ${escapeHtml(it.vie)}</span>
-                ${it.starred ? '<span>⭐</span>' : ''}
+    ensurePart2Session(items);
+    const deck = part2State.deck;
+    const total = deck.length;
+    const card = deck[part2State.currentIndex];
+    const ex = card ? getPhraseAiCachedExercise(currentSetIndex, 'part2', card.eng) : null;
+    const savedAtt = card ? getPhraseAiAttempt(currentSetIndex, 'part2', card.eng) : null;
+
+    let correctCount = 0;
+    let wrongCount = 0;
+    deck.forEach(it => {
+        const att = getPhraseAiAttempt(currentSetIndex, 'part2', it.eng);
+        if (att?.status === 'correct') correctCount++;
+        else if (att?.status === 'wrong' || att?.status === 'revealed') wrongCount++;
+    });
+
+    const missingCount = stats.missingItems.length;
+    const { hasKey } = getGeminiSettings();
+
+    const topBarHtml = `
+        <div class="phrase-practice-topbar">
+            <div class="phrase-stats-row">
+                <div class="phrase-stat-pill">Câu <strong>${part2State.currentIndex + 1} / ${total}</strong></div>
+                <div class="phrase-stat-pill is-correct">✅ <strong>${correctCount}</strong></div>
+                <div class="phrase-stat-pill is-wrong">❌ <strong>${wrongCount}</strong></div>
+                <div class="phrase-stat-pill">💾 Cache <strong>${stats.cachedCount}/${stats.total}</strong></div>
             </div>
-        `).join('') + (items.length > 24 ? `<div class="phrase-pool-chip" style="cursor:default;"><span class="chip-vie">+ ${items.length - 24} cụm từ khác...</span></div>` : '')
-        : renderEmptyPhraseStateHtml();
-
-    workspace.innerHTML = `
-        <div class="phrase-workspace-grid">
-            <div class="stage-overview-card">
-                <div class="stage-card-top">
-                    <h3 class="stage-card-title">${spec.title}</h3>
-                    <span class="stage-phase-pill">${spec.phaseBadge}</span>
-                </div>
-                <p style="font-size: 13.5px; color: var(--text-muted); line-height: 1.55;">${spec.desc}</p>
-
-                <div class="stage-how-box">
-                    <div class="ai-box-label">${spec.promptLabel}</div>
-                    <div class="stage-sample-prompt">${spec.promptHtml}</div>
-                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">💡 ${spec.nextPhaseNote}</p>
-                </div>
-
-                <div style="margin-top: 16px;">
-                    <div class="flex-between">
-                        <strong style="font-size: 13px; color: var(--text-main);">📚 Cụm từ sẵn sàng (${items.length})</strong>
-                        ${hasKey
-                            ? `<button class="btn btn-secondary btn-sm" onclick="openAiSettingsModal()">⚡ Đã kết nối (${escapeHtml(modelLabel)})</button>`
-                            : `<button class="btn btn-primary btn-sm" onclick="openAiSettingsModal()">🔑 Cài đặt Gemini API Key</button>`}
-                    </div>
-                    <div class="phrase-pool-list">
-                        ${poolChipsHtml}
-                    </div>
-                </div>
-            </div>
-
-            <div class="ai-feedback-preview-card">
-                <div class="ai-feedback-header">
-                    <div>
-                        <strong style="font-size: 14px; color: var(--text-main);">🚀 Bạn có thể luyện ngay Phần 1 &amp; Phần 4!</strong>
-                        <div style="font-size: 12px; color: var(--text-muted);">Giai đoạn 2 đã kích hoạt đầy đủ 2 chế độ đầu tiên</div>
-                    </div>
-                    <span class="ai-score-badge">Đã sẵn sàng</span>
-                </div>
-                <div style="display: flex; flex-direction: column; gap: 10px;">
-                    <button class="btn btn-secondary" onclick="switchPhraseStage('part1')">⚡ Luyện ngay Phần 1: Phản xạ Cụm từ</button>
-                    <button class="btn btn-primary" onclick="switchPhraseStage('part4')">✍️ Luyện ngay Phần 4: Tự đặt câu với AI</button>
-                    ${!isHub ? `<button class="btn btn-outline btn-sm" onclick="switchSetTab('manage')">➕ Nhập thêm cụm từ cho bộ này</button>` : ''}
-                </div>
+            <div class="phrase-actions-row">
+                <button type="button" class="btn btn-sm ${part2State.showViTranslation ? 'btn-primary' : 'btn-outline'}" onclick="togglePart2ViTranslation()" title="Bật/tắt nghĩa tiếng Việt toàn câu">
+                    👁️ Nghĩa câu
+                </button>
+                <button type="button" class="btn btn-sm ${part2State.shuffled ? 'btn-primary' : 'btn-outline'}" onclick="togglePart2Shuffle()" title="Trộn thứ tự câu">
+                    🔀 Trộn
+                </button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="prevPart2Card()">◀ Trước</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="randomPart2Card()">🎲 Ngẫu nhiên</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="nextPart2Card()">Tiếp ▶</button>
+                ${missingCount > 0 ? `<button type="button" class="btn btn-primary btn-sm" onclick="generatePhraseStageExercises('part2', 'missing')">✨ +${missingCount} cụm mới</button>` : ''}
+                <button type="button" class="btn btn-ghost btn-sm" onclick="generatePhraseStageExercises('part2', 'all')" title="Gọi AI tạo lại toàn bộ câu ngữ cảnh mới">🔄 Tạo lại đề</button>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="resetPart2Session()" title="Xóa lượt làm bài hiện tại (giữ nguyên Cache AI)">🧹 Làm lại</button>
             </div>
         </div>
     `;
+
+    let cardBodyHtml = '';
+    if (!ex) {
+        const originIdx = items.findIndex(it => normalizePhraseInput(it.eng) === normalizePhraseInput(card.eng));
+        cardBodyHtml = `
+            <div class="part2-missing-card">
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-main);">Cụm từ "${escapeHtml(card.eng)}" chưa có câu ngữ cảnh AI</div>
+                <div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Nghĩa: ${escapeHtml(card.vie || '(Chưa có nghĩa)')} ${renderPatternBadgeHtml(card.pattern)}</div>
+                <div style="margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="generatePhraseStageExercises('part2', 'single', ${originIdx >= 0 ? originIdx : 0})">✨ Sinh câu cho cụm này</button>
+                    ${missingCount > 1 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="generatePhraseStageExercises('part2', 'missing')">✨ Sinh tất cả ${missingCount} cụm còn thiếu</button>` : ''}
+                </div>
+            </div>
+        `;
+    } else {
+        const fullSent = buildPart2FullSentence(ex);
+        const safeFullSentAttr = escapeHtml(fullSent);
+        const inputStatusClass = part2State.status === 'correct'
+            ? 'is-correct'
+            : (part2State.status === 'wrong' || part2State.status === 'revealed')
+                ? 'is-wrong'
+                : '';
+
+        let resultHtml = '';
+        if (part2State.isCheckingAi) {
+            resultHtml = `
+                <div class="ai-loading-card" style="min-height: 160px; margin-top: 16px;">
+                    <div class="ai-spinner"></div>
+                    <strong style="font-size: 14px; color: var(--text-main);">AI đang kiểm tra thì &amp; ngữ pháp cho câu của bạn...</strong>
+                    <div id="part2LoadingSubtext" style="font-size: 12.5px; color: var(--text-muted);">Đang phân tích cách chia động từ &amp; sắc thái ngữ cảnh...</div>
+                </div>
+            `;
+        } else if (part2State.error) {
+            resultHtml = `<div style="margin-top: 16px;">${renderAiErrorPanelHtml({
+                error: part2State.error,
+                errorStatus: part2State.errorStatus,
+                retryOnClick: 'submitPart2Answer(true)',
+                retryLabel: 'Chấm lại bằng AI',
+                switchFnName: 'switchPart2CheckModelAndRetry'
+            })}</div>`;
+        } else if (part2State.status !== 'idle') {
+            const boxClass = part2State.status === 'correct' ? 'is-correct' : part2State.status === 'wrong' ? 'is-wrong' : 'is-revealed';
+            const heading = part2State.status === 'correct'
+                ? '🎉 Chính xác! Khớp chuẩn ngữ cảnh.'
+                : part2State.status === 'wrong'
+                    ? `❌ Chưa khớp đáp án chuẩn — Đáp án mẫu: "${escapeHtml(ex.expectedAnswer)}"`
+                    : `💡 Đáp án mẫu: "${escapeHtml(ex.expectedAnswer)}"`;
+
+            const pre = ex.sentenceBefore ? `${escapeHtml(ex.sentenceBefore)} ` : '';
+            const mid = `<mark class="part1-answer-highlight">${escapeHtml(ex.expectedAnswer)}</mark>`;
+            const suf = ex.sentenceAfter ? ` ${escapeHtml(ex.sentenceAfter)}` : '';
+            const showAskAiBtn = part2State.status === 'wrong' && hasKey && (!savedAtt || !savedAtt.feedback) && (part2State.userInput || '').trim();
+
+            resultHtml = `
+                <div class="part1-result-box ${boxClass}">
+                    <div class="part1-result-answer">
+                        <strong>${heading}</strong>
+                        <button type="button" class="btn btn-outline btn-sm" data-phrase="${safeFullSentAttr}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')">🔊 Nghe câu</button>
+                    </div>
+                    <div class="part2-full-sentence-preview">${pre}${mid}${suf}</div>
+                    ${ex.grammarHint ? `<div class="part2-grammar-note">💡 <strong>Ngữ pháp:</strong> ${escapeHtml(ex.grammarHint)}</div>` : ''}
+                    ${!part2State.showViTranslation && ex.sentenceVi ? `<div class="part2-grammar-note">🇻🇳 <strong>Dịch nghĩa:</strong> ${escapeHtml(ex.sentenceVi)}</div>` : ''}
+                    ${showAskAiBtn ? `<div style="margin-top: 10px;"><button type="button" class="btn btn-secondary btn-sm" onclick="submitPart2Answer(true)">🤖 Hỏi AI đánh giá biến thể câu vừa nhập</button></div>` : ''}
+                </div>
+            `;
+
+            if (savedAtt && savedAtt.feedback) {
+                resultHtml += `
+                    <div style="margin-top: 14px;">
+                        ${renderAiFeedbackCard(savedAtt.feedback, buildPart2FullSentence(ex, savedAtt.userInput || ex.expectedAnswer), {
+                            model: savedAtt.model,
+                            fallbackFrom: savedAtt.fallbackFrom || null,
+                            latencyMs: savedAtt.latencyMs
+                        })}
+                    </div>
+                `;
+            }
+        }
+
+        const primaryBtnLabel = part2State.isCheckingAi
+            ? '⏳ Đang kiểm tra...'
+            : part2State.status === 'idle'
+                ? 'Kiểm tra (Enter)'
+                : 'Câu tiếp theo →';
+
+        cardBodyHtml = `
+            ${part2State.showViTranslation ? `
+                <div class="part1-meaning-box">
+                    <div class="part1-meaning-label">Ngữ cảnh tiếng Việt</div>
+                    <div class="part1-meaning-text part2-vi-sentence">${escapeHtml(ex.sentenceVi || card.vie || '')}</div>
+                </div>
+            ` : `
+                <div class="part1-meaning-box">
+                    <div class="part1-meaning-label">Chế độ thử thách (Đã ẩn nghĩa câu Việt)</div>
+                    <div class="part2-vi-hidden-note">Nghĩa cụm mục tiêu: <strong>${escapeHtml(card.vie || '')}</strong></div>
+                </div>
+            `}
+
+            <div class="part2-cloze-sentence-box ${inputStatusClass}">
+                <div class="part2-cloze-flow">
+                    ${ex.sentenceBefore ? `<span class="part2-sent-segment">${escapeHtml(ex.sentenceBefore)}</span>` : ''}
+                    <span class="part2-blank-wrap">
+                        <input
+                            type="text"
+                            id="part2ClozeInput"
+                            class="part2-cloze-input"
+                            placeholder="Điền cụm từ phù hợp..."
+                            value="${escapeHtml(part2State.userInput)}"
+                            oninput="handlePart2Input(this.value)"
+                            onkeydown="handlePart2Keydown(event)"
+                            autocomplete="off"
+                            spellcheck="false"
+                            ${part2State.isCheckingAi ? 'disabled' : ''}
+                        >
+                    </span>
+                    ${ex.sentenceAfter ? `<span class="part2-sent-segment">${escapeHtml(ex.sentenceAfter)}</span>` : ''}
+                </div>
+            </div>
+
+            <div class="part2-hint-strip">
+                <button type="button" class="part2-target-hint-btn ${part2State.showTargetHint ? 'is-open' : ''}" onclick="togglePart2TargetHint()">
+                    💡 Cụm gốc: ${part2State.showTargetHint ? `<strong>${escapeHtml(card.eng)}</strong>` : 'Bấm để gợi ý'}
+                </button>
+                ${renderPatternBadgeHtml(card.pattern)}
+                <button type="button" class="btn btn-outline btn-sm" data-phrase="${safeFullSentAttr}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')">🔊 Nghe câu (Tab)</button>
+            </div>
+
+            ${resultHtml}
+
+            <div class="part1-card-actions" style="margin-top: 16px;">
+                <div class="part1-shortcut-bar">
+                    <span><span class="kbd-chip">Enter</span> Kiểm tra / Tiếp</span> •
+                    <span><span class="kbd-chip">F2</span> Đáp án</span> •
+                    <span><span class="kbd-chip">Tab</span> Nghe câu</span> •
+                    <span><span class="kbd-chip">Alt+S</span> Đánh dấu ⭐</span>
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="revealPart2Answer()" ${part2State.isCheckingAi ? 'disabled' : ''}>💡 Xem đáp án</button>
+                    <button type="button" id="part2NextBtn" class="btn btn-primary btn-sm" onclick="submitPart2Answer()" onkeydown="handlePart2Keydown(event)" ${part2State.isCheckingAi ? 'disabled' : ''}>
+                        ${primaryBtnLabel}
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    workspace.innerHTML = `
+        ${topBarHtml}
+        <div class="part1-card part2-card" onkeydown="handlePart2Keydown(event)">
+            <div class="part1-progress-track">
+                <div class="part1-progress-fill" style="width: ${Math.round(((part2State.currentIndex + 1) / total) * 100)}%"></div>
+            </div>
+            <div class="part1-card-meta">
+                <div class="part1-badges">
+                    <span class="badge badge-info">Phần 2: Điền Cụm Từ Vào Ngữ Cảnh</span>
+                    <span class="badge badge-info">Câu ${part2State.currentIndex + 1}/${total}</span>
+                    ${card.type ? `<span class="word-type-badge" style="display:inline-block;">${escapeHtml(card.type)}</span>` : ''}
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="togglePhraseStudyStar(${card.wordIndex}, () => { renderPhraseAIBanner(); renderPhraseAIWorkspace(); })">
+                    ${card.starred ? '⭐ Đã đánh dấu ôn' : '☆ Đánh dấu ôn'}
+                </button>
+            </div>
+            ${cardBodyHtml}
+        </div>
+        ${renderPhraseCatalogPanel()}
+    `;
 }
+
+// ==========================================================================
+// PART 3 ENGINE: SENTENCE TRANSLATION + AI GRADER (Dau TOEIC STYLE)
+// ==========================================================================
+
+function ensurePart3Session(items, forceReset = false) {
+    const contextKey = `${currentSetIndex}::${currentPhraseFilter}`;
+    if (forceReset || part3State.contextKey !== contextKey) {
+        part3State.contextKey = contextKey;
+        const firstReady = items.findIndex(it => Boolean(getPhraseAiCachedExercise(currentSetIndex, 'part3', it.eng)));
+        part3State.currentIndex = firstReady >= 0 ? firstReady : 0;
+        part3State.showReference = false;
+        part3State.error = null;
+        part3State.errorStatus = null;
+        part3State.isGrading = false;
+        const first = items[part3State.currentIndex];
+        const saved = first ? getPhraseAiAttempt(currentSetIndex, 'part3', first.eng) : null;
+        part3State.draftText = saved ? (saved.userSentence || '') : '';
+    }
+    if (items.length > 0 && part3State.currentIndex >= items.length) {
+        part3State.currentIndex = 0;
+    }
+}
+
+window.selectPart3Phrase = function(idx) {
+    const items = getFilteredPhraseItems();
+    if (idx < 0 || idx >= items.length) return;
+    part3State.currentIndex = idx;
+    part3State.showReference = false;
+    part3State.error = null;
+    part3State.errorStatus = null;
+    part3State.isGrading = false;
+    const saved = getPhraseAiAttempt(currentSetIndex, 'part3', items[idx].eng);
+    part3State.draftText = saved ? (saved.userSentence || '') : '';
+    renderPart3Workspace(items);
+    document.getElementById('phraseAiWorkspace')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => document.getElementById('part3TranslationInput')?.focus?.(), 30);
+};
+
+window.prevPart3Phrase = function() {
+    const items = getFilteredPhraseItems();
+    if (items.length === 0) return;
+    selectPart3Phrase(part3State.currentIndex > 0 ? part3State.currentIndex - 1 : items.length - 1);
+};
+
+window.nextPart3Phrase = function() {
+    const items = getFilteredPhraseItems();
+    if (items.length === 0) return;
+    selectPart3Phrase((part3State.currentIndex + 1) % items.length);
+};
+
+window.randomPart3Phrase = function() {
+    const items = getFilteredPhraseItems();
+    if (items.length <= 1) return;
+    let randIdx = Math.floor(Math.random() * items.length);
+    if (randIdx === part3State.currentIndex) randIdx = (randIdx + 1) % items.length;
+    selectPart3Phrase(randIdx);
+};
+
+window.togglePart3Reference = function() {
+    part3State.showReference = !part3State.showReference;
+    renderPart3Workspace(getFilteredPhraseItems());
+};
+
+window.clearPart3Draft = function() {
+    part3State.draftText = '';
+    part3State.error = null;
+    const ta = document.getElementById('part3TranslationInput');
+    if (ta) {
+        ta.value = '';
+        ta.focus?.();
+        handlePart3DraftInput('');
+    }
+};
+
+window.handlePart3DraftInput = function(val) {
+    part3State.draftText = val;
+    const items = getFilteredPhraseItems();
+    const targetItem = items[part3State.currentIndex];
+    const wordCount = val.trim() ? val.trim().split(/\s+/).length : 0;
+
+    const countEl = document.getElementById('part3WordCount');
+    if (countEl) countEl.textContent = `${wordCount} từ`;
+
+    const matchEl = document.getElementById('part3PhraseMatchPill');
+    if (matchEl && targetItem) {
+        const matched = checkTargetPhrasePresence(val, targetItem.eng);
+        matchEl.className = `phrase-match-pill ${matched ? 'matched' : 'pending'}`;
+        matchEl.textContent = matched
+            ? `✓ Đã dùng cụm "${targetItem.eng}"`
+            : `Gợi ý dùng cụm "${targetItem.eng}"`;
+    }
+};
+
+window.handlePart3Keydown = function(event) {
+    if (!event) return;
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        submitPart3Grading();
+    }
+};
+
+window.submitPart3Grading = async function() {
+    if (part3State.isGrading || part3State.isGenerating) return;
+
+    const items = getFilteredPhraseItems();
+    const targetItem = items[part3State.currentIndex];
+    if (!targetItem) return;
+
+    const ex = getPhraseAiCachedExercise(currentSetIndex, 'part3', targetItem.eng);
+    if (!ex) {
+        showToast('✨ Hãy tạo đề dịch cho cụm từ này trước khi chấm bài.');
+        return;
+    }
+
+    const { hasKey } = getGeminiSettings();
+    if (!hasKey) {
+        showToast('🔑 Vui lòng nhập Gemini API Key trước để AI chấm bản dịch!');
+        openAiSettingsModal();
+        return;
+    }
+
+    const ta = document.getElementById('part3TranslationInput');
+    const sentence = (ta ? ta.value : part3State.draftText || '').trim();
+    part3State.draftText = sentence;
+
+    if (!sentence) {
+        showToast('✍️ Hãy viết bản dịch tiếng Anh của bạn trước khi bấm chấm điểm!');
+        if (ta) ta.focus?.();
+        return;
+    }
+
+    if (sentence.split(/\s+/).length < 3) {
+        showToast('💡 Câu hơi ngắn — hãy viết câu dịch đầy đủ (ít nhất 3 từ) để AI đánh giá chính xác.');
+        if (ta) ta.focus?.();
+        return;
+    }
+
+    part3State.isGrading = true;
+    part3State.error = null;
+    part3State.errorStatus = null;
+    renderPart3Workspace(items);
+
+    const patternNote = targetItem.pattern
+        ? `\nExpected grammatical pattern after "${targetItem.eng}": "${targetItem.pattern}"`
+        : '';
+
+    const systemInstruction = `You are a friendly, expert TOEIC Writing & Vietnamese-to-English translation coach.
+Evaluate the learner's English translation carefully against:
+1. Semantic accuracy compared to the Vietnamese source prompt ("promptVi"). Check for omissions, mistranslations, or wrong nuance.
+2. Proper usage of the target phrase "${targetItem.eng}" (and its expected following pattern if provided).
+3. Grammar accuracy, natural business/TOEIC tone, and coherence.
+Respond strictly in JSON matching the requested schema. Preserve the learner's meaning in "corrected_sentence", making only necessary fixes. Write "verdict", all error "reason" fields, and "overall_explanation_vi" in clear, encouraging Vietnamese.`;
+
+    const prompt = `Vietnamese source prompt to translate: "${ex.promptVi}"
+Target English phrase: "${targetItem.eng}" (${targetItem.type || 'phrase'})${patternNote}
+Reference model translation: "${ex.referenceEn || ''}"
+Learner's English translation: "${sentence}"
+
+Grade on 0-5 scale (0.5 steps), estimate TOEIC Writing band (e.g. "150-170"), check semantic equivalence to Vietnamese prompt AND correct target phrase usage, explain mistakes concisely in Vietnamese, and offer 1-2 natural native/TOEIC alternatives.`;
+
+    try {
+        const res = await callGeminiInteraction({
+            input: prompt,
+            systemInstruction,
+            responseSchema: PART4_GRADING_SCHEMA,
+            thinkingLevel: 'low',
+            timeoutMs: 22000,
+            maxRetries: 1,
+            allowFallback: true,
+            onStatusUpdate: (info) => {
+                const subEl = document.getElementById('part3LoadingSubtext');
+                if (!subEl || !info) return;
+                if (info.phase === 'retry') {
+                    const mLabel = GEMINI_MODEL_LABELS[info.model] || info.model;
+                    subEl.textContent = `⏳ ${mLabel} đang bận (${info.status || '...'}), tự động thử lại lần ${info.attempt}...`;
+                } else if (info.phase === 'fallback') {
+                    const fromLabel = GEMINI_MODEL_LABELS[info.fromModel] || info.fromModel;
+                    const toLabel = GEMINI_MODEL_LABELS[info.toModel] || info.toModel;
+                    subEl.textContent = `⚡ ${fromLabel} quá tải — tự chuyển sang ${toLabel} để chấm ngay...`;
+                }
+            }
+        });
+
+        const parsed = res.parsedJson || safeParseAiJson(res.text);
+        if (!parsed || typeof parsed !== 'object') {
+            throw new Error('AI trả về định dạng chưa hợp lệ. Vui lòng bấm chấm lại.');
+        }
+
+        savePhraseAiAttempt(currentSetIndex, 'part3', targetItem.eng, {
+            userSentence: sentence,
+            feedback: parsed,
+            model: res.model,
+            fallbackFrom: res.fallbackFrom || null,
+            latencyMs: res.latencyMs
+        });
+
+        part3State.isGrading = false;
+        renderPart3Workspace(items);
+
+        if (res.fallbackFrom && res.fallbackFrom !== res.model) {
+            const fromLabel = GEMINI_MODEL_LABELS[res.fallbackFrom] || res.fallbackFrom;
+            const toLabel = GEMINI_MODEL_LABELS[res.model] || res.model;
+            showToast(`⚡ ${fromLabel} quá tải — đã tự động chấm bằng ${toLabel}!`);
+        }
+    } catch (err) {
+        part3State.isGrading = false;
+        part3State.error = err.message || 'Lỗi khi gọi Gemini AI chấm bản dịch.';
+        part3State.errorStatus = err.status || null;
+        renderPart3Workspace(items);
+    }
+};
+
+window.switchPart3ModelAndRetry = function(modelId) {
+    const { apiKey } = getGeminiSettings();
+    const targetModel = normalizeGeminiModel(modelId);
+    saveGeminiSettings(apiKey, targetModel);
+    showToast(`⚡ Đã chuyển sang ${GEMINI_MODEL_LABELS[targetModel] || targetModel} — đang chấm lại...`);
+    return submitPart3Grading();
+};
+
+function renderPart3Workspace(items) {
+    const workspace = document.getElementById('phraseAiWorkspace');
+    if (!workspace) return;
+
+    if (items.length === 0) {
+        workspace.innerHTML = renderEmptyPhraseStateHtml();
+        return;
+    }
+
+    const stats = getPhraseAiCoverageStats(currentSetIndex, 'part3', items);
+    if (part3State.isGenerating || stats.cachedCount === 0) {
+        workspace.innerHTML = renderPhraseAiBatchSetupCardHtml('part3', items, stats, part3State);
+        return;
+    }
+
+    ensurePart3Session(items);
+    const total = items.length;
+    const targetItem = items[part3State.currentIndex];
+    const ex = getPhraseAiCachedExercise(currentSetIndex, 'part3', targetItem.eng);
+    const savedAttempt = getPhraseAiAttempt(currentSetIndex, 'part3', targetItem.eng);
+    const gradedCount = items.filter(it => Boolean(getPhraseAiAttempt(currentSetIndex, 'part3', it.eng)?.feedback)).length;
+    const missingCount = stats.missingItems.length;
+
+    const { hasKey, modelLabel } = getGeminiSettings();
+    const wordCount = part3State.draftText.trim() ? part3State.draftText.trim().split(/\s+/).length : 0;
+    const isMatched = checkTargetPhrasePresence(part3State.draftText, targetItem.eng);
+
+    const topBarHtml = `
+        <div class="phrase-practice-topbar">
+            <div class="phrase-stats-row">
+                <div class="phrase-stat-pill">Câu <strong>${part3State.currentIndex + 1} / ${total}</strong></div>
+                <div class="phrase-stat-pill is-correct">✅ Đã dịch: <strong>${gradedCount}/${total}</strong></div>
+                <div class="phrase-stat-pill">💾 Cache <strong>${stats.cachedCount}/${stats.total}</strong></div>
+            </div>
+            <div class="phrase-actions-row">
+                <button type="button" class="btn btn-outline btn-sm" onclick="prevPart3Phrase()">◀ Trước</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="randomPart3Phrase()">🎲 Ngẫu nhiên</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="nextPart3Phrase()">Tiếp ▶</button>
+                ${missingCount > 0 ? `<button type="button" class="btn btn-primary btn-sm" onclick="generatePhraseStageExercises('part3', 'missing')">✨ +${missingCount} cụm mới</button>` : ''}
+                <button type="button" class="btn btn-ghost btn-sm" onclick="generatePhraseStageExercises('part3', 'all')" title="Gọi AI tạo lại toàn bộ đề dịch mới">🔄 Tạo lại đề</button>
+            </div>
+        </div>
+    `;
+
+    let leftPaneHtml = '';
+    if (!ex) {
+        leftPaneHtml = `
+            <div class="part4-prompt-card part3-prompt-card">
+                <div class="part1-card-meta">
+                    <span class="badge badge-info">Phần 3: Luyện Dịch &amp; Viết Câu Hoàn Chỉnh</span>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePhraseStudyStar(${targetItem.wordIndex}, () => { renderPhraseAIBanner(); renderPart3Workspace(getFilteredPhraseItems()); })">
+                        ${targetItem.starred ? '⭐' : '☆'}
+                    </button>
+                </div>
+                <div class="part2-missing-card" style="margin-top: 8px;">
+                    <div style="font-size: 15px; font-weight: 700; color: var(--text-main);">Cụm từ "${escapeHtml(targetItem.eng)}" chưa có đề dịch AI</div>
+                    <div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Nghĩa: ${escapeHtml(targetItem.vie || '(Chưa có nghĩa)')} ${renderPatternBadgeHtml(targetItem.pattern)}</div>
+                    <div style="margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-primary btn-sm" onclick="generatePhraseStageExercises('part3', 'single', ${part3State.currentIndex})">✨ Sinh đề dịch cho cụm này</button>
+                        ${missingCount > 1 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="generatePhraseStageExercises('part3', 'missing')">✨ Sinh tất cả ${missingCount} cụm còn thiếu</button>` : ''}
+                    </div>
+                </div>
+            </div>
+        `;
+    } else {
+        const tagsHtml = (ex.targetTags || [targetItem.eng]).map((tag, idx) => {
+            const isPrimary = normalizePhraseInput(tag) === normalizePhraseInput(targetItem.eng) || idx === 0;
+            const isPattern = targetItem.pattern && tag.trim() === targetItem.pattern.trim();
+            if (isPattern) {
+                return renderPatternBadgeHtml(tag, 'is-chip');
+            }
+            return `<button type="button" class="part3-tag-chip ${isPrimary ? 'is-primary' : ''}" data-phrase="${escapeHtml(tag)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')" title="Bấm để nghe phát âm">${isPrimary ? '🎯 ' : ''}${escapeHtml(tag)}</button>`;
+        }).join('');
+
+        leftPaneHtml = `
+            <div class="part4-prompt-card part3-prompt-card">
+                <div class="part1-card-meta" style="margin-bottom: 10px;">
+                    <div class="part1-badges">
+                        <span class="badge badge-info">Phần 3: Dịch Việt → Anh</span>
+                        ${targetItem.type ? `<span class="word-type-badge" style="display:inline-block;">${escapeHtml(targetItem.type)}</span>` : ''}
+                    </div>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePhraseStudyStar(${targetItem.wordIndex}, () => { renderPhraseAIBanner(); renderPart3Workspace(getFilteredPhraseItems()); })" title="Đánh dấu cần ôn">
+                        ${targetItem.starred ? '⭐ Đã đánh dấu' : '☆ Đánh dấu'}
+                    </button>
+                </div>
+
+                <div class="part3-vi-prompt-box">
+                    <div class="part1-meaning-label">ĐỀ BÀI TIẾNG VIỆT — HÃY DỊCH SANG TIẾNG ANH</div>
+                    <div class="part3-vi-prompt-text">"${escapeHtml(ex.promptVi)}"</div>
+                </div>
+
+                <div class="part3-tags-section">
+                    <div class="part3-tags-label">🏷️ Tag từ khóa &amp; cấu trúc gợi ý (bấm thẻ để nghe phát âm):</div>
+                    <div class="part3-tags-row">${tagsHtml}</div>
+                    ${ex.grammarFocus ? `<div class="part3-grammar-focus">💡 ${escapeHtml(ex.grammarFocus)}</div>` : ''}
+                </div>
+
+                <div class="part3-ref-row">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="togglePart3Reference()">
+                        ${part3State.showReference ? '🙈 Ẩn câu mẫu tham khảo' : '💡 Xem câu mẫu tham khảo'}
+                    </button>
+                    ${part3State.showReference && ex.referenceEn ? `
+                        <div class="part3-ref-box">
+                            <span>${escapeHtml(ex.referenceEn)}</span>
+                            <button type="button" class="btn btn-outline btn-sm" data-phrase="${escapeHtml(ex.referenceEn)}" onclick="speakWord(this.getAttribute('data-phrase'), 'en-US')">🔊 Nghe</button>
+                        </div>
+                    ` : ''}
+                </div>
+
+                <label for="part3TranslationInput" style="display:block; font-size: 13px; font-weight: 700; color: var(--text-main); margin: 12px 0 8px;">
+                    ✍️ Bản dịch tiếng Anh của bạn:
+                </label>
+                <textarea
+                    id="part3TranslationInput"
+                    class="part4-textarea"
+                    placeholder="Dịch câu tiếng Việt trên sang tiếng Anh hoàn chỉnh (Ctrl+Enter để AI chấm)..."
+                    oninput="handlePart3DraftInput(this.value)"
+                    onkeydown="handlePart3Keydown(event)"
+                    ${part3State.isGrading ? 'disabled' : ''}
+                >${escapeHtml(part3State.draftText)}</textarea>
+
+                <div class="part4-live-meta">
+                    <span id="part3PhraseMatchPill" class="phrase-match-pill ${isMatched ? 'matched' : 'pending'}">
+                        ${isMatched ? `✓ Đã dùng cụm "${escapeHtml(targetItem.eng)}"` : `Gợi ý dùng cụm "${escapeHtml(targetItem.eng)}"`}
+                    </span>
+                    <span id="part3WordCount" style="color: var(--text-muted);">${wordCount} từ</span>
+                </div>
+
+                <div class="part4-submit-row">
+                    <div style="display: flex; gap: 8px;">
+                        <button type="button" class="btn btn-ghost btn-sm" onclick="clearPart3Draft()" ${part3State.isGrading ? 'disabled' : ''}>🧹 Xóa nháp</button>
+                        <button type="button" class="btn btn-outline btn-sm" onclick="nextPart3Phrase()" ${part3State.isGrading ? 'disabled' : ''}>Câu tiếp &rarr;</button>
+                    </div>
+                    <button type="button" id="btnSubmitPart3AI" class="btn btn-primary" onclick="submitPart3Grading()" ${part3State.isGrading ? 'disabled' : ''}>
+                        ${part3State.isGrading ? '⏳ AI đang chấm dịch...' : '✨ AI Chấm Bài Dịch (Ctrl+Enter)'}
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    let rightPaneHtml = '';
+    if (part3State.isGrading) {
+        rightPaneHtml = `
+            <div class="ai-loading-card">
+                <div class="ai-spinner"></div>
+                <strong style="font-size: 15px; color: var(--text-main);">AI Đậu TOEIC đang chấm bản dịch của bạn...</strong>
+                <div id="part3LoadingSubtext" style="font-size: 13px; color: var(--text-muted);">Đang đối chiếu độ sát nghĩa Việt–Anh với ${escapeHtml(modelLabel)}...</div>
+            </div>
+        `;
+    } else if (part3State.error) {
+        rightPaneHtml = renderAiErrorPanelHtml({
+            error: part3State.error,
+            errorStatus: part3State.errorStatus,
+            retryOnClick: 'submitPart3Grading()',
+            retryLabel: 'Chấm lại ngay',
+            switchFnName: 'switchPart3ModelAndRetry'
+        });
+    } else if (savedAttempt && savedAttempt.feedback) {
+        rightPaneHtml = renderAiFeedbackCard(savedAttempt.feedback, savedAttempt.userSentence, {
+            model: savedAttempt.model,
+            fallbackFrom: savedAttempt.fallbackFrom || null,
+            latencyMs: savedAttempt.latencyMs
+        });
+    } else {
+        rightPaneHtml = `
+            <div class="ai-feedback-preview-card">
+                <div class="ai-feedback-header">
+                    <div>
+                        <strong style="font-size: 14px; color: var(--text-main);">📋 Khu vực AI Chấm Dịch (Chuẩn Đậu TOEIC)</strong>
+                        <div style="font-size: 12px; color: var(--text-muted);">Dịch câu tiếng Việt bên trái rồi bấm chấm để nhận sửa lỗi chi tiết</div>
+                    </div>
+                    <span class="ai-score-badge">4 tiêu chí</span>
+                </div>
+                <div class="part4-rubric-empty">
+                    <div style="margin-bottom: 10px;">🎯 <strong>AI sẽ chấm bản dịch của bạn dựa trên:</strong></div>
+                    <div>1. <strong>Độ sát nghĩa (Accuracy):</strong> Truyền tải đủ ý câu tiếng Việt, không thiếu/sai sắc thái.</div>
+                    <div>2. <strong>Từ vựng &amp; Cụm mục tiêu:</strong> Dùng đúng cụm <strong>${escapeHtml(targetItem.eng)}</strong> ${targetItem.pattern ? `(${escapeHtml(targetItem.pattern)})` : ''}.</div>
+                    <div>3. <strong>Ngữ pháp (Grammar):</strong> Chia thì, giới từ, cấu trúc câu chính xác.</div>
+                    <div>4. <strong>Độ tự nhiên (Naturalness):</strong> Văn phong chuẩn TOEIC &amp; công sở.</div>
+                    ${!hasKey ? `<div style="margin-top: 14px;"><button type="button" class="btn btn-primary btn-sm" onclick="openAiSettingsModal()">🔑 Nhập Gemini API Key để kích hoạt</button></div>` : ''}
+                </div>
+            </div>
+        `;
+    }
+
+    workspace.innerHTML = `
+        ${topBarHtml}
+        <div class="phrase-workspace-grid">
+            ${leftPaneHtml}
+            <div id="part3FeedbackPane">${rightPaneHtml}</div>
+        </div>
+        ${renderPhraseCatalogPanel()}
+    `;
+}
+
+// ==========================================================================
+// PHRASE AI WORKSPACE ROUTER
+// ==========================================================================
 
 function renderPhraseAIWorkspace() {
     const workspace = document.getElementById('phraseAiWorkspace');
@@ -7188,10 +8853,12 @@ function renderPhraseAIWorkspace() {
 
     if (currentPhraseStage === 'part1') {
         renderPart1Workspace(items);
+    } else if (currentPhraseStage === 'part2') {
+        renderPart2Workspace(items);
+    } else if (currentPhraseStage === 'part3') {
+        renderPart3Workspace(items);
     } else if (currentPhraseStage === 'part4') {
         renderPart4Workspace(items);
-    } else {
-        renderPhrasePreviewShell(items, currentPhraseStage);
     }
 }
 
@@ -7613,6 +9280,12 @@ function getStudyProgressCloudPayload() {
             };
         }
     });
+
+    const phraseStore = loadPhraseAiStore();
+    if (hasPhraseAiStoreData(phraseStore)) {
+        progressMap.__phraseAiStore = phraseStore;
+    }
+
     return progressMap;
 }
 
@@ -7667,6 +9340,12 @@ function applyCloudStudyProgress(cloudProgress) {
             hasUpdatedAnySet = true;
         }
     });
+
+    if (cloudProgress.__phraseAiStore && typeof cloudProgress.__phraseAiStore === 'object') {
+        if (mergeCloudPhraseAiStore(cloudProgress.__phraseAiStore)) {
+            hasUpdatedAnySet = true;
+        }
+    }
 
     return hasUpdatedAnySet;
 }

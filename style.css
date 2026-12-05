@@ -4820,6 +4820,282 @@ mark.part1-answer-highlight {
     font-weight: 600;
 }
 
+/* ==========================================================================
+   PHASE 3: PART 2 (CONTEXTUAL CLOZE) & PART 3 (TRANSLATION) & BATCH SETUP
+   ========================================================================== */
+
+.phase3-setup-card {
+    max-width: 920px;
+    margin: 0 auto;
+}
+
+.phase3-setup-desc {
+    font-size: 13.5px;
+    color: var(--text-muted);
+    line-height: 1.6;
+    margin: 8px 0 14px;
+}
+
+.phase3-setup-stats-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 14px 0 18px;
+}
+
+.phase3-setup-cta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.phase3-gen-loading-card {
+    max-width: 760px;
+    margin: 0 auto;
+    min-height: 220px;
+    text-align: center;
+    gap: 12px;
+}
+
+.phase3-progress-track {
+    width: min(440px, 100%);
+    height: 8px;
+    border-radius: 999px;
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+    margin: 4px auto;
+}
+
+.phase3-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--primary), #34d399);
+    transition: width 0.25s ease;
+}
+
+/* Part 2 Contextual Cloze */
+.part2-missing-card {
+    padding: 20px;
+    border-radius: 12px;
+    border: 1px dashed var(--border-color);
+    background: var(--bg-surface-elevated);
+}
+
+.part2-vi-sentence {
+    font-size: 16px;
+    line-height: 1.5;
+    font-weight: 600;
+}
+
+.part2-vi-hidden-note {
+    font-size: 14px;
+    color: var(--text-muted);
+}
+
+.part2-cloze-sentence-box {
+    margin: 14px 0 12px;
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: var(--bg-surface-elevated);
+    border: 1.5px solid var(--border-color);
+    transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.part2-cloze-sentence-box.is-correct {
+    border-color: rgba(16, 185, 129, 0.6);
+    background: rgba(16, 185, 129, 0.06);
+}
+
+.part2-cloze-sentence-box.is-wrong {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(239, 68, 68, 0.05);
+}
+
+.part2-cloze-flow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 8px;
+    font-size: 17px;
+    line-height: 1.75;
+    font-weight: 500;
+    color: var(--text-main);
+}
+
+.part2-sent-segment {
+    word-break: break-word;
+}
+
+.part2-blank-wrap {
+    display: inline-flex;
+    flex: 1 1 220px;
+    max-width: 380px;
+    min-width: 180px;
+}
+
+.part2-cloze-input {
+    width: 100%;
+    padding: 7px 12px;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--bg-surface);
+    border: 2px solid var(--primary);
+    border-radius: 9px;
+    outline: none;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.part2-cloze-input:focus {
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+}
+
+.part2-cloze-input::placeholder {
+    font-weight: 500;
+    color: var(--text-subtle);
+    font-size: 13.5px;
+}
+
+.part2-hint-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.part2-target-hint-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px dashed var(--border-color);
+    background: var(--bg-surface-elevated);
+    color: var(--text-muted);
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.part2-target-hint-btn:hover,
+.part2-target-hint-btn.is-open {
+    border-style: solid;
+    border-color: var(--primary);
+    color: var(--text-main);
+}
+
+.part2-full-sentence-preview {
+    font-size: 15px;
+    line-height: 1.6;
+    color: var(--text-main);
+    margin: 8px 0 4px;
+}
+
+.part2-grammar-note {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-muted);
+    margin-top: 6px;
+}
+
+/* Part 3 Translation Studio */
+.part3-vi-prompt-box {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-color);
+    margin-bottom: 14px;
+}
+
+.part3-vi-prompt-text {
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.55;
+    color: var(--text-main);
+    margin-top: 4px;
+}
+
+.part3-tags-section {
+    margin-bottom: 10px;
+}
+
+.part3-tags-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+}
+
+.part3-tags-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.part3-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border: 1px solid var(--border-color);
+    background: var(--bg-surface-elevated);
+    color: var(--text-main);
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.part3-tag-chip:hover {
+    border-color: var(--primary);
+    transform: translateY(-1px);
+}
+
+.part3-tag-chip.is-primary {
+    border-color: rgba(99, 102, 241, 0.55);
+    background: rgba(99, 102, 241, 0.12);
+    color: var(--primary);
+}
+
+.part3-grammar-focus {
+    margin-top: 8px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.part3-ref-row {
+    margin-top: 8px;
+}
+
+.part3-ref-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--text-main);
+    font-size: 13.5px;
+    line-height: 1.5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+@media (max-width: 720px) {
+    .part2-cloze-flow {
+        font-size: 15.5px;
+    }
+    .part2-blank-wrap {
+        min-width: 100%;
+    }
+}
+
+
 
 
 
